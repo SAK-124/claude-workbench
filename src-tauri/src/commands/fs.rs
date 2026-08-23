@@ -20,6 +20,7 @@ use crate::window_registry;
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const MAX_READ_BYTES: u64 = 512 * 1024;
+const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 const RESOLVE_PATH_LINK_LIMIT: usize = 200;
 
@@ -139,6 +141,8 @@ pub struct FsReadResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -196,10 +200,17 @@ pub(crate) fn fs_read_file_impl(path: String) -> FsReadResult {
             ..Default::default()
         };
     }
-    match fs::read_to_string(&abs) {
-        Ok(content) => FsReadResult {
-            content: Some(content),
-            ..Default::default()
+    match fs::read(&abs) {
+        Ok(bytes) => match String::from_utf8(bytes.clone()) {
+            Ok(content) => FsReadResult {
+                content: Some(content),
+                sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
+                ..Default::default()
+            },
+            Err(_) => FsReadResult {
+                error: Some("File is not valid UTF-8".into()),
+                ..Default::default()
+            },
         },
         Err(_) => FsReadResult {
             error: Some("Failed to read file".into()),
@@ -227,6 +238,120 @@ pub async fn fs_read_file(app: AppHandle, window: WebviewWindow, path: String) -
             error: Some(err.to_string()),
             ..Default::default()
         })
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FsWriteResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<bool>,
+}
+
+fn write_error(message: impl Into<String>) -> FsWriteResult {
+    FsWriteResult {
+        error: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn fs_write_file_impl(
+    root_path: String,
+    path: String,
+    content: String,
+    expected_sha256: Option<String>,
+) -> FsWriteResult {
+    if content.len() > MAX_WRITE_BYTES {
+        return write_error(format!(
+            "File is too large to save in Workbench (maximum {} MiB)",
+            MAX_WRITE_BYTES / 1024 / 1024
+        ));
+    }
+
+    let root = match PathBuf::from(&root_path).canonicalize() {
+        Ok(value) if value.is_dir() => value,
+        _ => return write_error("Workspace root does not exist"),
+    };
+    let requested = PathBuf::from(&path);
+    let target = if requested.exists() {
+        match requested.canonicalize() {
+            Ok(value) => value,
+            Err(_) => return write_error("Unable to resolve the file path"),
+        }
+    } else {
+        let Some(parent) = requested.parent() else {
+            return write_error("File path has no parent directory");
+        };
+        let Some(file_name) = requested.file_name() else {
+            return write_error("File path has no file name");
+        };
+        let parent = match parent.canonicalize() {
+            Ok(value) => value,
+            Err(_) => return write_error("Parent directory does not exist"),
+        };
+        parent.join(file_name)
+    };
+
+    if !target.starts_with(&root) {
+        return write_error("Access denied: file is outside the active workspace");
+    }
+    if is_sensitive_path(&target.to_string_lossy()) {
+        return write_error("Access denied (sensitive path)");
+    }
+    if target.exists() && target.is_dir() {
+        return write_error("Cannot save over a directory");
+    }
+
+    if let Some(expected) = expected_sha256.filter(|value| !value.is_empty()) {
+        let current = match fs::read(&target) {
+            Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+            Err(_) => String::new(),
+        };
+        if current != expected {
+            return FsWriteResult {
+                conflict: Some(true),
+                error: Some("The file changed on disk. Reload it or review the conflict before saving.".into()),
+                ..Default::default()
+            };
+        }
+    }
+
+    if let Err(error) = fs::write(&target, content.as_bytes()) {
+        return write_error(format!("Failed to save file: {error}"));
+    }
+    let sha256 = format!("{:x}", Sha256::digest(content.as_bytes()));
+    FsWriteResult {
+        ok: true,
+        path: Some(target.to_string_lossy().to_string()),
+        sha256: Some(sha256),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_write_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    root_path: String,
+    path: String,
+    content: String,
+    expected_sha256: Option<String>,
+) -> FsWriteResult {
+    if is_remote_profile_window(&app, &window) {
+        return write_error("Workbench editing is unavailable for legacy remote profiles");
+    }
+    crate::async_rt::spawn_blocking(move || {
+        fs_write_file_impl(root_path, path, content, expected_sha256)
+    })
+    .await
+    .unwrap_or_else(|error| write_error(error.to_string()))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2162,5 +2287,47 @@ mod tests {
         let r = fs_delete_path_impl(dir.to_string_lossy().into());
         assert!(r.error.is_none());
         assert_eq!(r.path.as_deref(), Some(dir.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn workbench_write_is_contained_and_hash_guarded() {
+        let base = std::env::temp_dir().join(format!("workbench-write-{}", std::process::id()));
+        let root = base.join("repo");
+        let outside = base.join("outside.txt");
+        let target = root.join("src.txt");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&target, b"before").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+
+        let read = fs_read_file_impl(target.to_string_lossy().into());
+        let saved = fs_write_file_impl(
+            root.to_string_lossy().into(),
+            target.to_string_lossy().into(),
+            "after".into(),
+            read.sha256,
+        );
+        assert!(saved.ok);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "after");
+
+        fs::write(&target, b"concurrent").unwrap();
+        let conflict = fs_write_file_impl(
+            root.to_string_lossy().into(),
+            target.to_string_lossy().into(),
+            "overwrite".into(),
+            saved.sha256,
+        );
+        assert_eq!(conflict.conflict, Some(true));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "concurrent");
+
+        let denied = fs_write_file_impl(
+            root.to_string_lossy().into(),
+            outside.to_string_lossy().into(),
+            "bad".into(),
+            None,
+        );
+        assert!(!denied.ok);
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+        let _ = fs::remove_dir_all(&base);
     }
 }

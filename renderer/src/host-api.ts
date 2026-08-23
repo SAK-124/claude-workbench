@@ -573,10 +573,28 @@ function createTauriHost(): BatAppAPI {
     },
     fs: {
       readFile: (filePath: string) =>
-        getInvoke()<{ content?: string; error?: string; size?: number }>(
+        getInvoke()<{ content?: string; error?: string; size?: number; sha256?: string }>(
           'fs_read_file',
           { path: filePath },
         ),
+      writeFile: (
+        rootPath: string,
+        filePath: string,
+        content: string,
+        expectedSha256?: string,
+      ) =>
+        getInvoke()<{
+          ok: boolean
+          path?: string
+          sha256?: string
+          error?: string
+          conflict?: boolean
+        }>('fs_write_file', {
+          rootPath,
+          path: filePath,
+          content,
+          expectedSha256,
+        }),
       readdir: (dirPath: string) =>
         getInvoke()<{ name: string; path: string; isDirectory: boolean }[]>(
           'fs_readdir',
@@ -912,6 +930,33 @@ function createTauriHost(): BatAppAPI {
       getStatus: (cwd: string) =>
         getInvoke()<{ status: string; file: string }[]>('git_get_status', { cwd }),
     },
+    checkpoint: {
+      create: (workspaceId: string, rootPath: string) =>
+        getInvoke()<unknown>('workbench_checkpoint_create', { workspaceId, rootPath }),
+      finalize: (checkpointId: string) =>
+        getInvoke()<unknown>('workbench_checkpoint_finalize', { checkpointId }),
+      restore: (checkpointId: string) =>
+        getInvoke()<unknown>('workbench_checkpoint_restore', { checkpointId }),
+      accept: (checkpointId: string) =>
+        getInvoke()<unknown>('workbench_checkpoint_accept', { checkpointId }),
+    },
+    preview: {
+      profileDir: (workspaceId: string) =>
+        getInvoke()<string>('workbench_preview_profile_dir', { workspaceId }),
+      startBridge: (workspaceId: string, workspaceRoot: string, origin: string) =>
+        getInvoke()<{
+          sessionId: string
+          endpoint: string
+          token: string
+          protocolVersion: string
+        }>('workbench_preview_bridge_start', { workspaceId, workspaceRoot, origin }),
+      stopBridge: (sessionId: string) =>
+        getInvoke()<void>('workbench_preview_bridge_stop', { sessionId }),
+      evalPicker: (webviewLabel: string, script: string) =>
+        getInvoke()<void>('workbench_preview_eval_picker', { webviewLabel, script }),
+      onVisualPacket: (callback: (payload: { sessionId: string; packet: unknown }) => void) =>
+        listenAdapter<{ sessionId: string; packet: unknown }>('workbench:visual-packet', callback),
+    },
     claude: new Proxy({}, {
       // The Claude surface is large (30+ host methods).
       // Phase 2 ports authStatus/accountList plus the four session
@@ -1185,6 +1230,12 @@ function createTauriHost(): BatAppAPI {
         }
         // Read-only metadata.
         if (key === 'getCliPath') return () => getInvoke()<unknown>('claude_get_cli_path')
+        if (key === 'setWorkbenchCliPath') {
+          return (path?: string) => getInvoke()<unknown>('workbench_claude_binary_set', { path })
+        }
+        if (key === 'probeWorkbenchCli') {
+          return () => getInvoke()<unknown>('workbench_claude_binary_probe')
+        }
         if (key === 'prepareCliSession') {
           return (
             terminalId: string,

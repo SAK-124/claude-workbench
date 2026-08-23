@@ -1,4 +1,20 @@
-# Better Agent Terminal
+# Claude Workbench
+
+Claude Workbench is a local-first Tauri desktop IDE built around the official, system-installed Claude Code runtime. The current branch contains the tested foundation and defining pilot vertical slice: repository detection, Monaco editing, owned previews, authenticated visual selection, native Claude PTY, exact Git review, and hash-safe per-turn checkpoints.
+
+Start locally with `pnpm install --frozen-lockfile` and `pnpm run dev`. Workbench is the default main window; append `?legacy=1` only when checking the preserved upstream interface. No paid service or API key is required by Workbench.
+
+- [Architecture](docs/workbench/ARCHITECTURE.md)
+- [Security model](docs/workbench/SECURITY.md)
+- [Implementation status and remaining milestones](docs/workbench/IMPLEMENTATION_STATUS.md)
+- [Pinned-upstream workflow](docs/workbench/UPSTREAM.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+The repository remains based on Better Agent Terminal commit `9987e777383759c35f655ffaf9773fd599040ffa`. The upstream README is preserved below for provenance and compatibility work.
+
+---
+
+# Better Agent Terminal (upstream documentation)
 
 <div align="center">
 

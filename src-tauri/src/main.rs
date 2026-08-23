@@ -2,16 +2,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Expanding generate_context! twice in one macOS binary emits the embedded
+    // Info.plist symbol twice. Build the context once and move it into the
+    // selected runtime branch.
+    let context = tauri::generate_context!();
     // The headless server never opens a webview, so it doesn't need (and
     // shouldn't pay for) the display-server shim — check it first.
     if better_agent_terminal_lib::is_headless_server_invocation() {
         std::process::exit(better_agent_terminal_lib::run_headless_server_cli(
-            tauri::generate_context!(),
+            context,
         ));
     }
 
     // Must run before anything touches GTK/GLib/WebKit (Linux AppImage libwayland
     // skew workaround; no-op elsewhere). See GitHub issue #112.
     better_agent_terminal_lib::ensure_display_server_compat();
-    better_agent_terminal_lib::run(tauri::generate_context!());
+    better_agent_terminal_lib::run(context);
 }

@@ -119,6 +119,18 @@ async function run() {
       if (cmd === 'workspace_detach') return true as unknown as T
       if (cmd === 'workspace_reattach') return true as unknown as T
       if (cmd === 'workspace_move_to_window') return true as unknown as T
+      if (cmd === 'workbench_preview_profile_dir') return '/app-data/preview/workspace-1' as unknown as T
+      if (cmd === 'workbench_preview_bridge_start') {
+        return {
+          sessionId: 'bridge-1',
+          endpoint: 'http://127.0.0.1:43123/v1/selection/bridge-1',
+          token: 'token-1',
+          protocolVersion: '1.0.0',
+        } as unknown as T
+      }
+      if (cmd === 'workbench_preview_bridge_stop' || cmd === 'workbench_preview_eval_picker') {
+        return undefined as unknown as T
+      }
       if (cmd === 'update_get_version') return '0.1.0' as unknown as T
       if (cmd === 'update_check') {
         return { hasUpdate: false, currentVersion: '0.1.0', latestRelease: null } as unknown as T
@@ -410,6 +422,16 @@ async function run() {
     unsubWorkspaceReload()
     // workspace.getDetachedId is synchronous and always null under Tauri.
     assert.equal(mod.host.workspace.getDetachedId(), null)
+
+    assert.equal(await mod.host.preview.profileDir('workspace-1'), '/app-data/preview/workspace-1')
+    assert.deepEqual(await mod.host.preview.startBridge('workspace-1', '/repo', 'http://127.0.0.1:5173'), {
+      sessionId: 'bridge-1',
+      endpoint: 'http://127.0.0.1:43123/v1/selection/bridge-1',
+      token: 'token-1',
+      protocolVersion: '1.0.0',
+    })
+    await mod.host.preview.evalPicker('workbench-preview-workspace-1', 'void 0')
+    await mod.host.preview.stopBridge('bridge-1')
 
     const version = await mod.host.update.getVersion()
     assert.equal(version, '0.1.0')
@@ -807,6 +829,16 @@ async function run() {
           insertIndex: 0,
         },
       },
+      { cmd: 'workbench_preview_profile_dir', args: { workspaceId: 'workspace-1' } },
+      {
+        cmd: 'workbench_preview_bridge_start',
+        args: { workspaceId: 'workspace-1', workspaceRoot: '/repo', origin: 'http://127.0.0.1:5173' },
+      },
+      {
+        cmd: 'workbench_preview_eval_picker',
+        args: { webviewLabel: 'workbench-preview-workspace-1', script: 'void 0' },
+      },
+      { cmd: 'workbench_preview_bridge_stop', args: { sessionId: 'bridge-1' } },
       { cmd: 'update_get_version', args: undefined },
       { cmd: 'update_check', args: undefined },
       { cmd: 'debug_log', args: { args: ['boot', { phase: 1 }, 42] } },

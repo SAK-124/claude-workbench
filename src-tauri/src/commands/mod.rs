@@ -15,6 +15,8 @@ pub mod agent;
 pub mod app;
 pub mod claude;
 #[cfg(feature = "desktop")]
+pub mod checkpoint;
+#[cfg(feature = "desktop")]
 pub mod claude_channel;
 #[cfg(feature = "desktop")]
 pub mod claude_cli;
@@ -32,6 +34,8 @@ pub mod github;
 pub mod image;
 pub mod notification;
 pub mod profile;
+#[cfg(feature = "desktop")]
+pub mod preview;
 pub mod pty;
 #[cfg(feature = "desktop")]
 pub mod remote;

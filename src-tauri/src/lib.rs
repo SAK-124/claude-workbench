@@ -47,10 +47,11 @@ mod window_registry;
 // tauri-free `run_headless_server`, so gate these to keep that build clean.
 #[cfg(feature = "desktop")]
 use commands::{
-    agent as agent_cmd, app as app_cmd, claude as claude_cmd, claude_channel as claude_channel_cmd,
+    agent as agent_cmd, app as app_cmd, checkpoint as checkpoint_cmd, claude as claude_cmd, claude_channel as claude_channel_cmd,
     claude_cli as claude_cli_cmd, clipboard as clipboard_cmd, debug as debug_cmd,
     dialog as dialog_cmd, fs as fs_cmd, fugu as fugu_cmd, git as git_cmd, github as github_cmd,
-    image as image_cmd, notification as notification_cmd, profile as profile_cmd, pty as pty_cmd,
+    image as image_cmd, notification as notification_cmd, preview as preview_cmd,
+    profile as profile_cmd, pty as pty_cmd,
     remote as remote_cmd, runtime as runtime_cmd, settings, shell as shell_cmd,
     snippet as snippet_cmd, tunnel as tunnel_cmd, update as update_cmd,
     worker_buffer as worker_buffer_cmd, workspace as workspace_cmd, worktree as worktree_cmd,
@@ -156,6 +157,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .expect("error while building better-agent-terminal");
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } = event {
+            app_handle
+                .state::<preview_cmd::PreviewBridgeState>()
+                .stop_all();
             // Capture refreshed Codex tokens / memory back to the active
             // account's store before exit (no-op unless unified mode is ON).
             codex_app_server::snapshot_active_identity_on_exit(
@@ -179,6 +183,7 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
         .manage(notification_cmd::AgentNotificationState::default())
         .manage(fs_cmd::FsWatcherState::default())
         .manage(fs_cmd::FsUploadState::default())
+        .manage(preview_cmd::PreviewBridgeState::default())
         .manage(snippet_cmd::SnippetState::default())
         .manage(worker_buffer_cmd::WorkerBufferState::default())
         .manage(worktree_cmd::WorktreeState::default())
@@ -208,7 +213,9 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
                 if let Some(window) = app.get_webview_window("main") {
                     app_cmd::attach_window_lifecycle(&window);
                 }
-                remote_cmd::spawn_auto_start_remote_server(app.handle().clone());
+                // Claude Workbench is local-first. The imported BAT remote
+                // server remains available only through the legacy build
+                // surface and is never started automatically.
                 // Host-wide 5h/7d subscription usage poller (one thread per
                 // host, active account per tick). Rust-side so it survives
                 // sidecar restarts and works before the node runtime exists.
@@ -248,6 +255,7 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             dialog_cmd::dialog_select_files,
             dialog_cmd::dialog_select_images,
             fs_cmd::fs_read_file,
+            fs_cmd::fs_write_file,
             fs_cmd::fs_home,
             fs_cmd::fs_readdir,
             fs_cmd::fs_is_directory,
@@ -262,6 +270,14 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             fs_cmd::remote_upload_file_to_host,
             fs_cmd::fs_upload_to_dir,
             fs_cmd::fs_download_file,
+            checkpoint_cmd::workbench_checkpoint_create,
+            checkpoint_cmd::workbench_checkpoint_finalize,
+            checkpoint_cmd::workbench_checkpoint_restore,
+            checkpoint_cmd::workbench_checkpoint_accept,
+            preview_cmd::workbench_preview_profile_dir,
+            preview_cmd::workbench_preview_bridge_start,
+            preview_cmd::workbench_preview_bridge_stop,
+            preview_cmd::workbench_preview_eval_picker,
             clipboard_cmd::clipboard_save_image,
             clipboard_cmd::clipboard_write_text,
             clipboard_cmd::clipboard_write_image,
@@ -378,6 +394,8 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             claude_cmd::codex_account_login_device_poll,
             claude_cmd::codex_account_login_device_cancel,
             claude_cmd::claude_get_cli_path,
+            claude_cmd::workbench_claude_binary_set,
+            claude_cmd::workbench_claude_binary_probe,
             claude_cmd::claude_prepare_cli_session,
             claude_cmd::claude_list_sessions,
             claude_cmd::claude_get_supported_models,

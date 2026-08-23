@@ -86,6 +86,12 @@ fn resolve_reveal_target(path: &Path) -> Option<RevealTarget> {
     }
     let mut candidate = path.parent();
     while let Some(dir) = candidate {
+        // Never turn an entirely bogus absolute path into "open the filesystem
+        // root". Besides making stale citations surprising, that broadens a
+        // reveal request far beyond the user's intended target.
+        if dir.parent().is_none() {
+            return None;
+        }
         if dir.exists() {
             return Some(RevealTarget::Folder(dir.to_path_buf()));
         }

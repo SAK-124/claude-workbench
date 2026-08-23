@@ -11,6 +11,7 @@ interface ClaudeCliPanelProps {
   isActive: boolean
   onClose: (id: string) => void
   workspaceId?: string
+  forceOfficialPermissions?: boolean
 }
 
 interface ClaudeCliPrepareResult {
@@ -75,7 +76,7 @@ function isClaudeCliPreset(value: TerminalInstance['agentPreset']): value is 'cl
   return value === 'claude-cli' || value === 'claude-cli-worktree'
 }
 
-export function ClaudeCliPanel({ terminal, isActive, onClose, workspaceId }: Readonly<ClaudeCliPanelProps>) {
+export function ClaudeCliPanel({ terminal, isActive, onClose, workspaceId, forceOfficialPermissions = false }: Readonly<ClaudeCliPanelProps>) {
   const startedTokenRef = useRef<string | null>(null)
   const [readySize, setReadySize] = useState<{ cols: number, rows: number } | null>(null)
   const [ptyReady, setPtyReady] = useState(false)
@@ -149,7 +150,7 @@ export function ClaudeCliPanel({ terminal, isActive, onClose, workspaceId }: Rea
         prepared.sessionId,
         prepared.launchMode,
         prepared.nodePath,
-        settings.allowBypassPermissions,
+        forceOfficialPermissions ? false : settings.allowBypassPermissions,
       )
       try {
         await host.pty.create({
@@ -199,6 +200,7 @@ export function ClaudeCliPanel({ terminal, isActive, onClose, workspaceId }: Rea
     terminal.workspaceId,
     readySize,
     workspaceId,
+    forceOfficialPermissions,
   ])
 
   return (

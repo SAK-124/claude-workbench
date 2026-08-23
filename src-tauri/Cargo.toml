@@ -43,7 +43,7 @@ serde_json = "1"
 # headless Linux hosts (issue #117). The headless build is being stood up
 # incrementally; until it lands, every supported build keeps `desktop` on.
 [dependencies]
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2", features = ["unstable"], optional = true }
 # Direct tokio dep backs the headless async runtime (crate::async_rt); on desktop
 # the shim re-exports tauri's bundled runtime, so this is only load-bearing headless.
 tokio = { version = "1", features = ["rt-multi-thread", "rt", "sync", "time", "io-util", "process", "net"] }

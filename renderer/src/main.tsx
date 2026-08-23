@@ -1,9 +1,10 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import './i18n'
 import App from './App'
 import { LatencyStatsPanel } from './components/LatencyStatsPanel'
 import { getHostKind, host, installTauriShim } from './host-api'
+import { WorkbenchApp } from './workbench/WorkbenchApp'
 
 // Install a permissive Tauri host shim before React mounts. It is keyed off the
 // host adapter so unmigrated callsites do not crash render. Missing features
@@ -24,6 +25,7 @@ import './styles/claude-agent.css'
 import './styles/claude-channel-agent.css'
 import './styles/claude-cli-agent.css'
 import './styles/skills-panel.css'
+import './workbench/workbench.css'
 
 const dlog = (...args: unknown[]) => host.debug.log(...args)
 const t0 = (window as unknown as { __t0?: number }).__t0 || Date.now()
@@ -202,6 +204,26 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
+function DesktopRoot() {
+  const legacyRequested = new URLSearchParams(window.location.search).get('legacy') === '1'
+  const [route, setRoute] = useState<'loading' | 'workbench' | 'legacy'>(legacyRequested ? 'legacy' : 'loading')
+
+  useEffect(() => {
+    if (legacyRequested) return
+    let cancelled = false
+    void host.app.getWindowId()
+      .then((windowId: string | null) => {
+        if (!cancelled) setRoute(windowId === 'main' || !windowId ? 'workbench' : 'legacy')
+      })
+      .catch(() => { if (!cancelled) setRoute('workbench') })
+    return () => { cancelled = true }
+  }, [legacyRequested])
+
+  if (route === 'loading') return <div className="wb-loading-root">Loading Claude Workbench</div>
+  if (route === 'legacy') return <><App /><LatencyStatsPanel /></>
+  return <WorkbenchApp />
+}
+
 // Keep splash visible — React root is hidden behind it.
 // Splash will be removed once React has painted (see rAF below).
 const splash = document.getElementById('splash')
@@ -216,8 +238,7 @@ dlog(`[startup] before createRoot: +${Date.now() - t0}ms`)
 // It renders null until the menu event arrives, so it costs one listener.
 ReactDOM.createRoot(root).render(
   <RootErrorBoundary>
-    <App />
-    <LatencyStatsPanel />
+    <DesktopRoot />
   </RootErrorBoundary>
 )
 

@@ -395,9 +395,8 @@ fn common_claude_dirs(target_os: &str) -> Vec<PathBuf> {
 }
 
 fn claude_cli_version_check(candidate: &Path) -> bool {
-    let mut command = Command::new(candidate);
+    let mut command = build_claude_cli_command(&candidate.to_string_lossy(), &["--version"]);
     command
-        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -442,18 +441,80 @@ fn resolve_system_claude_cli_path(target_os: &str) -> Option<PathBuf> {
     .filter(|candidate| claude_cli_version_check(candidate))
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkbenchClaudeRuntimeSelection {
+    path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchClaudeRuntimeResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn workbench_claude_runtime_path(app: &HostContext) -> Option<PathBuf> {
+    let selection_path = app_data_dir(app)
+        .ok()?
+        .join("workbench")
+        .join("claude-runtime.json");
+    let bytes = fs::read(selection_path).ok()?;
+    let selection: WorkbenchClaudeRuntimeSelection = serde_json::from_slice(&bytes).ok()?;
+    let candidate = PathBuf::from(selection.path);
+    (candidate.is_file() && claude_cli_version_check(&candidate)).then_some(candidate)
+}
+
+fn claude_cli_version(candidate: &Path) -> Option<String> {
+    let mut command = build_claude_cli_command(&candidate.to_string_lossy(), &["--version"]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console_window(&mut command);
+    let output = command.output().ok()?;
+    if !output.status.success() || output.stdout.len() > 1024 {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!version.is_empty()).then_some(version)
+}
+
 pub(crate) fn resolve_claude_cli_path(app: &HostContext) -> String {
+    if let Ok(override_path) = std::env::var("CLAUDE_WORKBENCH_CLAUDE_BIN") {
+        let candidate = PathBuf::from(override_path.trim());
+        if candidate.is_file() && claude_cli_version_check(&candidate) {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    let target_os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    if let Some(candidate) = workbench_claude_runtime_path(app) {
+        return candidate.to_string_lossy().to_string();
+    }
+    if let Some(candidate) = resolve_system_claude_cli_path(target_os) {
+        return candidate.to_string_lossy().to_string();
+    }
+    // Workbench uses the company-managed, system-installed Claude runtime by
+    // default. The imported BAT-managed and bundled runtimes remain available
+    // only for an explicitly opted-in compatibility build.
+    if std::env::var("CLAUDE_WORKBENCH_ALLOW_BUNDLED").as_deref() != Ok("1") {
+        return String::new();
+    }
+    // Preserve BAT's old unvalidated override only inside the explicitly
+    // enabled compatibility path. Normal Workbench sessions accept either the
+    // validated Workbench selection above or a discoverable system install.
     if let Ok(override_path) = std::env::var("BAT_SIDECAR_CLAUDE_BIN") {
         if !override_path.trim().is_empty() {
             return override_path;
         }
     }
-    let target_os = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
     if let Some(candidate) = find_managed_claude_cli(app, target_os, arch) {
-        return candidate.to_string_lossy().to_string();
-    }
-    if let Some(candidate) = resolve_system_claude_cli_path(target_os) {
         return candidate.to_string_lossy().to_string();
     }
     // Bundled-resource lookup is a desktop packaging concept only.
@@ -471,6 +532,117 @@ pub(crate) fn resolve_claude_cli_path(app: &HostContext) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn workbench_claude_binary_set(
+    app: AppHandle,
+    path: Option<String>,
+) -> WorkbenchClaudeRuntimeResult {
+    let context = HostContext::from_app(app);
+    let directory = match app_data_dir(&context) {
+        Ok(value) => value.join("workbench"),
+        Err(error) => {
+            return WorkbenchClaudeRuntimeResult {
+                ok: false,
+                path: None,
+                version: None,
+                error: Some(error.message),
+            }
+        }
+    };
+    if let Err(error) = fs::create_dir_all(&directory) {
+        return WorkbenchClaudeRuntimeResult {
+            ok: false,
+            path: None,
+            version: None,
+            error: Some(format!("Unable to create Workbench settings: {error}")),
+        };
+    }
+    let selection_path = directory.join("claude-runtime.json");
+    let Some(raw_path) = path.filter(|value| !value.trim().is_empty()) else {
+        let _ = fs::remove_file(selection_path);
+        let resolved = resolve_claude_cli_path(&context);
+        let version = (!resolved.is_empty())
+            .then(|| claude_cli_version(Path::new(&resolved)))
+            .flatten();
+        return WorkbenchClaudeRuntimeResult {
+            ok: !resolved.is_empty(),
+            path: (!resolved.is_empty()).then_some(resolved),
+            version,
+            error: None,
+        };
+    };
+    let candidate = match PathBuf::from(raw_path.trim()).canonicalize() {
+        Ok(value) if value.is_file() => value,
+        _ => {
+            return WorkbenchClaudeRuntimeResult {
+                ok: false,
+                path: None,
+                version: None,
+                error: Some("Selected Claude binary does not exist".into()),
+            }
+        }
+    };
+    let Some(version) = claude_cli_version(&candidate) else {
+        return WorkbenchClaudeRuntimeResult {
+            ok: false,
+            path: None,
+            version: None,
+            error: Some("Selected file did not pass the Claude --version probe".into()),
+        };
+    };
+    let selection = WorkbenchClaudeRuntimeSelection {
+        path: candidate.to_string_lossy().to_string(),
+    };
+    let encoded = match serde_json::to_vec_pretty(&selection) {
+        Ok(value) => value,
+        Err(error) => {
+            return WorkbenchClaudeRuntimeResult {
+                ok: false,
+                path: None,
+                version: None,
+                error: Some(error.to_string()),
+            }
+        }
+    };
+    if let Err(error) = fs::write(&selection_path, encoded) {
+        return WorkbenchClaudeRuntimeResult {
+            ok: false,
+            path: None,
+            version: None,
+            error: Some(format!("Unable to save Claude binary selection: {error}")),
+        };
+    }
+    WorkbenchClaudeRuntimeResult {
+        ok: true,
+        path: Some(selection.path),
+        version: Some(version),
+        error: None,
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn workbench_claude_binary_probe(app: AppHandle) -> WorkbenchClaudeRuntimeResult {
+    let context = HostContext::from_app(app);
+    let resolved = resolve_claude_cli_path(&context);
+    if resolved.is_empty() {
+        return WorkbenchClaudeRuntimeResult {
+            ok: false,
+            path: None,
+            version: None,
+            error: Some("No approved system-installed Claude Code binary was found".into()),
+        };
+    }
+    let version = claude_cli_version(Path::new(&resolved));
+    WorkbenchClaudeRuntimeResult {
+        ok: version.is_some(),
+        path: Some(resolved),
+        version,
+        error: None,
+    }
 }
 
 fn build_claude_cli_command(cli_path: &str, args: &[&str]) -> Command {
