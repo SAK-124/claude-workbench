@@ -1,21 +1,25 @@
-// Prevents an extra console window on Windows in release builds.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Claude Workbench is a desktop GUI. Keep the Rust console hidden on Windows
+// in both development and release binaries; diagnostics remain available in
+// the in-app output surfaces and log files.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 fn main() {
-    // Expanding generate_context! twice in one macOS binary emits the embedded
-    // Info.plist symbol twice. Build the context once and move it into the
-    // selected runtime branch.
-    let context = tauri::generate_context!();
-    // The headless server never opens a webview, so it doesn't need (and
-    // shouldn't pay for) the display-server shim — check it first.
-    if better_agent_terminal_lib::is_headless_server_invocation() {
-        std::process::exit(better_agent_terminal_lib::run_headless_server_cli(
-            context,
-        ));
+    #[cfg(target_os = "windows")]
+    {
+        let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        if !existing.contains("--remote-debugging-port") {
+            let value = [existing.trim(), "--remote-debugging-port=0"]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", value);
+        }
     }
-
-    // Must run before anything touches GTK/GLib/WebKit (Linux AppImage libwayland
-    // skew workaround; no-op elsewhere). See GitHub issue #112.
+    let context = tauri::generate_context!();
+    // Claude Workbench intentionally has no BAT headless/remote-server mode.
+    // Must run before anything touches GTK/GLib/WebKit (Linux AppImage
+    // libwayland skew workaround; no-op elsewhere).
     better_agent_terminal_lib::ensure_display_server_compat();
     better_agent_terminal_lib::run(context);
 }

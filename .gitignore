@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-tauri/
+.next/
 release/
 
 # Tauri Rust target dir + generated bundle output

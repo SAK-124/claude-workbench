@@ -8,7 +8,6 @@
     "dev": "pnpm run tauri:dev:local",
     "compile": "vite build",
     "start": "pnpm run tauri:dev",
-    "start:server": "node bin/bat-server.js",
     "build": "pnpm run tauri:build",
     "build:release": "node scripts/build-version.js",
     "update:release-version": "node scripts/build-version.js --skip-build",
@@ -26,6 +25,9 @@
     "test:console": "node tests/console-test.js",
     "test:workbench": "tsx tests/workbench-core.test.ts",
     "test:workbench-security": "node tests/workbench-security.test.mjs",
+    "test:workbench-bundle-surface": "node scripts/test-workbench-bundle-surface.mjs",
+    "test:workbench-production-leak": "node scripts/test-workbench-production-leak.mjs",
+    "test:windows-workbench": "node tests/windows-workbench.test.mjs",
     "test:codex-panel": "tsx tests/codex-panel-regression.test.ts",
     "test:codex-auto-continue": "tsx tests/codex-auto-continue.test.ts",
     "test:codex": "pnpm run test:codex-panel && pnpm run test:codex-auto-continue && pnpm run test:codex-agent-defaults",
@@ -81,37 +83,39 @@
     "prune:tauri-sidecar": "node scripts/prune-node-sidecar-modules.mjs",
     "prepare:tauri-sidecar-node-modules": "node scripts/prepare-tauri-sidecar-node-modules.mjs",
     "prepare:tauri-codex-runtime": "node scripts/prepare-tauri-codex-runtime.mjs",
-    "prepare:tauri-bundle": "pnpm run prepare:tauri-bundle:all-in-one",
+    "prepare:tauri-bundle": "pnpm run prepare:tauri-bundle:lightweight",
     "prepare:tauri-bundle:all-in-one": "node scripts/prepare-tauri-bundle-mode.mjs --mode=all-in-one && node scripts/fetch-node-runtime.mjs && pnpm --dir node-sidecar install && pnpm run prune:tauri-sidecar && pnpm run build:tauri-sidecar && pnpm run prepare:tauri-sidecar-node-modules && pnpm run prepare:tauri-codex-runtime",
     "prepare:tauri-bundle:lightweight": "node scripts/prepare-tauri-bundle-mode.mjs --mode=lightweight && pnpm --dir node-sidecar install && pnpm run build:tauri-sidecar",
-    "prepare:tauri-bundle:ci": "pnpm run prepare:tauri-bundle:ci:all-in-one",
+    "prepare:tauri-bundle:ci": "pnpm run prepare:tauri-bundle:ci:lightweight",
     "prepare:tauri-bundle:ci:all-in-one": "node scripts/prepare-tauri-bundle-mode.mjs --mode=all-in-one && node scripts/fetch-node-runtime.mjs && pnpm run sync:runtime-catalog && pnpm --dir node-sidecar install --frozen-lockfile --prefer-offline && pnpm run prune:tauri-sidecar && pnpm run build:tauri-sidecar && pnpm run prepare:tauri-sidecar-node-modules && pnpm run prepare:tauri-codex-runtime",
-    "prepare:tauri-bundle:ci:lightweight": "node scripts/prepare-tauri-bundle-mode.mjs --mode=lightweight && pnpm run sync:runtime-catalog && pnpm --dir node-sidecar install --frozen-lockfile --prefer-offline && pnpm run build:tauri-sidecar",
+    "prepare:tauri-bundle:ci:lightweight": "node scripts/prepare-tauri-bundle-mode.mjs --mode=lightweight && pnpm --dir node-sidecar install --frozen-lockfile --prefer-offline && pnpm run build:tauri-sidecar",
     "tauri": "tauri",
     "tauri:dev:local": "node scripts/run-tauri-dev-local.mjs",
     "tauri:dev": "tauri dev",
-    "tauri:dev:latest": "pnpm run prepare:tauri-bundle && tauri dev",
-    "tauri:build:ci": "pnpm run tauri:build:ci:all-in-one",
+    "tauri:dev:latest": "pnpm run prepare:tauri-bundle:lightweight && tauri dev",
+    "tauri:build:ci": "pnpm run tauri:build:ci:lightweight",
     "tauri:build:ci:all-in-one": "pnpm run prepare:tauri-bundle:ci:all-in-one && node scripts/tauri-build-mode.mjs --mode all-in-one",
     "tauri:build:ci:lightweight": "pnpm run prepare:tauri-bundle:ci:lightweight && node scripts/tauri-build-mode.mjs --mode lightweight",
     "tauri:build:ci:prepared": "node scripts/tauri-build-mode.mjs --mode all-in-one",
-    "tauri:build": "pnpm run tauri:build:all-in-one",
+    "tauri:build": "pnpm run tauri:build:lightweight",
     "tauri:build:all-in-one": "pnpm run prepare:tauri-bundle:all-in-one && node scripts/tauri-build-mode.mjs --mode all-in-one",
     "tauri:build:lightweight": "pnpm run prepare:tauri-bundle:lightweight && node scripts/tauri-build-mode.mjs --mode lightweight",
-    "tauri:build:debug:ci": "pnpm run tauri:build:debug:ci:all-in-one",
+    "tauri:build:debug:ci": "pnpm run tauri:build:debug:ci:lightweight",
     "tauri:build:debug:ci:all-in-one": "pnpm run prepare:tauri-bundle:ci:all-in-one && node scripts/tauri-build-mode.mjs --mode all-in-one --debug",
     "tauri:build:debug:ci:lightweight": "pnpm run prepare:tauri-bundle:ci:lightweight && node scripts/tauri-build-mode.mjs --mode lightweight --debug",
-    "tauri:build:debug": "pnpm run tauri:build:debug:all-in-one",
+    "tauri:build:debug": "pnpm run tauri:build:debug:lightweight",
     "tauri:build:debug:all-in-one": "pnpm run prepare:tauri-bundle:all-in-one && node scripts/tauri-build-mode.mjs --mode all-in-one --debug",
     "tauri:build:debug:lightweight": "pnpm run prepare:tauri-bundle:lightweight && node scripts/tauri-build-mode.mjs --mode lightweight --debug",
+    "windows:doctor": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-workbench.ps1 -Action Doctor",
+    "windows:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-workbench.ps1 -Action Build",
+    "windows:run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-workbench.ps1 -Action Run",
+    "windows:package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-workbench.ps1 -Action Package",
     "dev:renderer": "cross-env BAT_DEBUG=1 vite"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.229",
-    "@anthropic-ai/claude-code": "^2.1.229",
     "@anthropic-ai/sdk": "^0.115.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@openai/codex": "0.147.0",
     "@vscode/ripgrep": "^1.17.1",
     "better-sqlite3": "^12.5.0",
     "selfsigned": "^5.5.0",
@@ -177,24 +181,11 @@
         "current"
       ],
       "cpu": [
-        "current",
-        "x64",
-        "arm64"
+        "current"
       ],
       "libc": [
         "current"
       ]
-    },
-    "onlyBuiltDependencies": [
-      "@anthropic-ai/claude-code",
-      "@vscode/ripgrep",
-      "@lydell/node-pty",
-      "better-sqlite3",
-      "esbuild",
-      "sharp"
-    ]
-  },
-  "bin": {
-    "bat-server": "bin/bat-server.js"
+    }
   }
 }

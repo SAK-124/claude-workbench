@@ -13,9 +13,9 @@
 // headless build, where they are never invoked.
 pub mod agent;
 pub mod app;
-pub mod claude;
 #[cfg(feature = "desktop")]
 pub mod checkpoint;
+pub mod claude;
 #[cfg(feature = "desktop")]
 pub mod claude_channel;
 #[cfg(feature = "desktop")]
@@ -33,9 +33,9 @@ pub mod git;
 pub mod github;
 pub mod image;
 pub mod notification;
-pub mod profile;
 #[cfg(feature = "desktop")]
 pub mod preview;
+pub mod profile;
 pub mod pty;
 #[cfg(feature = "desktop")]
 pub mod remote;
@@ -47,7 +47,12 @@ pub mod snippet;
 #[cfg(feature = "desktop")]
 pub mod tunnel;
 #[cfg(feature = "desktop")]
-pub mod update;
+#[cfg(feature = "desktop")]
+pub mod workbench_claude_config;
+#[cfg(feature = "desktop")]
+pub mod workbench_diagnostics;
+#[cfg(feature = "desktop")]
+pub mod workbench_metadata;
 pub mod worker_buffer;
 #[cfg(feature = "desktop")]
 pub mod workspace;

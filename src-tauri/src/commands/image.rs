@@ -13,7 +13,7 @@ use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Webview};
 #[cfg(feature = "desktop")]
 use tauri_plugin_dialog::DialogExt;
 
@@ -112,6 +112,36 @@ fn decode_image_data_url(data_url: &str) -> Result<(String, Vec<u8>), CommandErr
     Ok((mime.to_ascii_lowercase(), bytes))
 }
 
+fn image_temp_path(filename: &str) -> PathBuf {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    std::env::temp_dir().join(format!(
+        "claude-workbench-{millis}-{}-{filename}",
+        std::process::id()
+    ))
+}
+
+pub(crate) fn image_save_temp_data_url_impl(
+    data_url: String,
+    default_name: Option<String>,
+) -> Result<String, CommandError> {
+    let (mime, bytes) = decode_image_data_url(&data_url)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(CommandError {
+            message: format!("Image too large ({}KB)", bytes.len() / 1024),
+        });
+    }
+    let ext = extension_for_mime(&mime);
+    let filename = sanitize_default_name(default_name, ext);
+    let path = image_temp_path(&filename);
+    fs::write(&path, bytes).map_err(|error| CommandError {
+        message: error.to_string(),
+    })?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 // Pure host-side implementation used by both local Tauri and bat-server.
 pub(crate) fn image_read_as_data_url_impl(path: String) -> Result<String, CommandError> {
     let abs = match std::path::absolute(&path) {
@@ -152,10 +182,10 @@ pub(crate) fn image_read_as_data_url_impl(path: String) -> Result<String, Comman
 #[tauri::command]
 pub async fn image_read_as_data_url(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     path: String,
 ) -> Result<String, CommandError> {
-    if let Some(result) = crate::commands::fs::remote_invoke_for_window(
+    if let Some(result) = crate::commands::fs::remote_invoke_for_webview(
         &app,
         &window,
         "image:read-as-data-url",
@@ -215,6 +245,19 @@ pub async fn image_save_data_url(
         message: e.to_string(),
     })?;
     Ok(Some(path.to_string_lossy().to_string()))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn image_save_temp_data_url(
+    data_url: String,
+    default_name: Option<String>,
+) -> Result<String, CommandError> {
+    crate::async_rt::spawn_blocking(move || image_save_temp_data_url_impl(data_url, default_name))
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?
 }
 
 #[cfg(test)]
@@ -292,6 +335,19 @@ mod tests {
             "generated.webp"
         );
         assert_eq!(sanitize_default_name(None, "gif"), "generated-image.gif");
+    }
+
+    #[test]
+    fn temp_data_url_save_is_dialog_free_and_bounded() {
+        let path = image_save_temp_data_url_impl(
+            "data:image/png;base64,aGVsbG8=".into(),
+            Some("pasted screenshot.png".into()),
+        )
+        .unwrap();
+        assert!(path.contains("claude-workbench-"));
+        assert!(path.ends_with("pasted screenshot.png"));
+        assert_eq!(fs::read(&path).unwrap(), b"hello");
+        let _ = fs::remove_file(path);
     }
 
     #[test]

@@ -87,6 +87,17 @@ impl HostContext {
         self.app.path().resource_dir().ok()
     }
 
+    /// User-data directory of the WebView2 environment shared by the main
+    /// Workbench shell and its child browser webviews on Windows.
+    #[allow(dead_code)]
+    pub fn webview_user_data_dir(&self) -> Option<PathBuf> {
+        self.app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .map(|dir| dir.join("EBWebView"))
+    }
+
     #[allow(dead_code)]
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.app.path().home_dir().ok()
@@ -203,6 +214,11 @@ impl HostContext {
 
     #[allow(dead_code)]
     pub fn resource_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    #[allow(dead_code)]
+    pub fn webview_user_data_dir(&self) -> Option<PathBuf> {
         None
     }
 

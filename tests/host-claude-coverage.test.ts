@@ -3,9 +3,8 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
 const ROOTS = [
-  'renderer/src/App.tsx',
-  'renderer/src/components',
-  'renderer/src/stores',
+  'renderer/src/workbench',
+  'renderer/src/components/ClaudeCliPanel.tsx',
 ]
 
 const CLAUDE_CALL_PATTERN = /\bhost\.claude\.([A-Za-z0-9_]+)/g

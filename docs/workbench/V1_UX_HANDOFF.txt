@@ -1,0 +1,53 @@
+Claude Workbench stable-v1 UX handoff
+=====================================
+
+See the repository-root .readme for the complete issue/fix list, affected files,
+Windows setup, verification commands, and behavioral notes.
+
+Design intent
+-------------
+The primary experience is outcome-first: open a project, talk to Claude, start a
+preview, inspect an element, and send visual context. Raw terminal controls, preview
+configuration, developer tools, exact payloads, and diagnostics remain available
+through explicit tabs, More tools, and reopenable panels.
+
+Selecting an element now opens an in-preview mini composer. The element remains
+outlined in blue, Enter sends the mini prompt into the official Claude conversation,
+and the resulting user message includes the human-readable element name and cropped
+snapshot. Before sending, context is represented only as compact removable tags; the
+remove X appears on hover or keyboard focus. Model and effort use dark in-app menus
+that issue official /model and /effort commands. Preview can be popped into an
+independent native Workbench window (including Inspect mode) and re-attached to the
+same panel. It never substitutes a plain system-browser localhost tab.
+
+The far-left Projects & chats panel is the primary task switcher. A selected project
+folder is immediately usable even with no editor tab. Each project may contain
+multiple independent Claude CLI chats. New Chat, project switching, chat switching,
+chat close, and search are visible without terminal knowledge. The file Explorer is
+a separate secondary panel and may be closed independently.
+
+While Claude is working, Enter queues a visible message, Ctrl/Cmd+Enter sends now to
+steer, and Stop interrupts the active CLI turn. Queued messages can be reordered or
+removed. Pasted images and visual-element crops render on the corresponding user
+message. Startup failures surface an actionable message plus Retry.
+
+Preview discovery is cancellable. Connecting to a server Workbench did not launch
+clears stale errors and uses Disconnect semantics so the external process is left running.
+
+Jobs to be done
+---------------
+- When I do not know a project's commands, start and connect its preview for me.
+- When a UI looks wrong, let me select it and show Claude exactly what I selected.
+- When Claude is working, show a readable conversation and compact tool progress.
+- When my screen is crowded, let me resize or close any secondary pane and recover it.
+- When a setting can change files, explain exactly what it does and prove it works.
+- When I work across projects, retain separate chats and let me switch in one click.
+- When Claude is busy, let me queue, steer, or stop without losing my session.
+
+The implementation details and recreation steps are duplicated in .readme so this
+plain-text file can be handed directly to another coding agent.
+
+Repository state
+----------------
+These changes are intentionally local, uncommitted, and unpushed per the user's final
+instruction. Inspect the dirty worktree before deciding how to version or publish it.

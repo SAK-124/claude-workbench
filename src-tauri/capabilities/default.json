@@ -5,6 +5,7 @@
   "windows": ["main", "profile-*", "detached-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
     "core:webview:allow-create-webview",
     "core:webview:allow-set-webview-position",
     "core:webview:allow-set-webview-size",
@@ -17,7 +18,6 @@
     "dialog:allow-message",
     "dialog:allow-open",
     "clipboard-manager:default",
-    "clipboard-manager:allow-write-text",
-    "updater:default"
+    "clipboard-manager:allow-write-text"
   ]
 }

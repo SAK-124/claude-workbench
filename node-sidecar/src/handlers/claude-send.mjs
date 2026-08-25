@@ -30,6 +30,7 @@
 // the renderer reads to retry after a runtime restart).
 
 import { registerHandler, sendEvent } from '../lib/protocol.mjs'
+import { readFile } from 'node:fs/promises'
 import {
   sessions,
   ensureSession,
@@ -214,6 +215,55 @@ function summarizeToolInput(input) {
   return summary
 }
 
+function workbenchBrowserToolName(name) {
+  return typeof name === 'string' && name.startsWith('mcp__workbench-browser__')
+}
+
+const workbenchBrowserToolsBySession = new WeakMap()
+
+function safeBrowserToolDetails(input) {
+  if (!input || typeof input !== 'object') return {}
+  const details = {}
+  if (Number.isInteger(input.pageId)) details.pageId = input.pageId
+  if (typeof input.url === 'string') {
+    try {
+      const parsed = new URL(input.url)
+      details.urlOrigin = parsed.origin === 'null' ? `${parsed.protocol}` : parsed.origin
+    } catch {
+      details.urlOrigin = 'invalid-url'
+    }
+  }
+  return details
+}
+
+function logWorkbenchBrowserToolStart(session, sessionId, block) {
+  if (!workbenchBrowserToolName(block?.name) || typeof block?.id !== 'string') return
+  let tools = workbenchBrowserToolsBySession.get(session)
+  if (!tools) {
+    tools = new Map()
+    workbenchBrowserToolsBySession.set(session, tools)
+  }
+  tools.set(block.id, block.name)
+  logInfo(`claude.browserTool(${shortSessionId(sessionId)}): start ${JSON.stringify({
+    id: block.id,
+    name: block.name,
+    ...safeBrowserToolDetails(block.input),
+  })}`)
+}
+
+function logWorkbenchBrowserToolResult(session, sessionId, block) {
+  const tools = workbenchBrowserToolsBySession.get(session)
+  if (!tools || typeof block?.tool_use_id !== 'string') return
+  const name = tools.get(block.tool_use_id)
+  if (!name) return
+  tools.delete(block.tool_use_id)
+  logInfo(`claude.browserTool(${shortSessionId(sessionId)}): complete ${JSON.stringify({
+    id: block.tool_use_id,
+    name,
+    status: block.is_error ? 'error' : 'completed',
+  })}`)
+}
+
 function debugLog(label, sessionId, details = {}) {
   if (!batDebugEnabled()) return
   logInfo(`claude.debug(${shortSessionId(sessionId)}): ${label} ${JSON.stringify(details)}`)
@@ -255,6 +305,41 @@ function debugSdkFrame(sessionId, msg) {
     details.resultLen = typeof msg?.result === 'string' ? msg.result.length : 0
   }
   logInfo(`claude.debug(${shortSessionId(sessionId)}): sdk-frame ${JSON.stringify(details)}`)
+}
+
+const WORKBENCH_BROWSER_SYSTEM_PROMPT = [
+  'Claude Workbench provides a visible, workspace-isolated browser through the workbench-browser MCP server.',
+  'The Workbench application shell is technically excluded from that MCP server; every listed page is a browser or project-preview target.',
+  'If no page is listed, wait briefly and list pages again; report that the Workbench browser is unavailable instead of launching or modifying another application.',
+  'Use those browser tools whenever the user asks you to open, preview, inspect, test, navigate, click, type in, screenshot, or debug a web page.',
+  'Never launch an operating-system browser with Start-Process, start, open, explorer, or an equivalent command; navigate the visible Workbench browser instead.',
+  'Prefer an already-open localhost tab for this project and avoid duplicate development servers.',
+  'When starting a local server, inspect the project scripts first, prefer the project package manager and installed Node tooling, and verify that the URL responds before claiming it is running.',
+  'Do not assume that a Windows Store python.exe alias is a working Python installation.',
+  'Ask before submitting sensitive data or taking consequential actions on external sites.',
+].join(' ')
+
+async function loadWorkbenchMcpServers(session, sessionId) {
+  const configPath = typeof session?.options?.mcpConfigPath === 'string'
+    ? session.options.mcpConfigPath.trim()
+    : ''
+  if (!configPath) return null
+  try {
+    const parsed = JSON.parse(await readFile(configPath, 'utf8'))
+    const servers = parsed?.mcpServers
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) {
+      throw new Error('mcpServers is missing')
+    }
+    const browser = servers['workbench-browser']
+    if (!browser || typeof browser !== 'object' || typeof browser.command !== 'string') {
+      throw new Error('workbench-browser is missing')
+    }
+    logInfo(`claude.sendMessage(${shortSessionId(sessionId)}): Workbench browser MCP configured`)
+    return { 'workbench-browser': browser }
+  } catch (error) {
+    logWarn(`claude.sendMessage(${shortSessionId(sessionId)}): Workbench browser MCP unavailable: ${error?.message || error}`)
+    return null
+  }
 }
 
 function userDisplayContent(params, prompt, images) {
@@ -705,6 +790,7 @@ function processMessage(s, sessionId, msg) {
     if (Array.isArray(blocks)) {
       for (const block of blocks) {
         if (block && block.type === 'tool_use' && typeof block.id === 'string') {
+          logWorkbenchBrowserToolStart(s, sessionId, block)
           debugLog('emit-tool-use', sessionId, {
             id: block.id,
             toolName: block.name,
@@ -735,6 +821,7 @@ function processMessage(s, sessionId, msg) {
     if (Array.isArray(blocks)) {
       for (const block of blocks) {
         if (block && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+          logWorkbenchBrowserToolResult(s, sessionId, block)
           debugLog('emit-tool-result', sessionId, {
             id: block.tool_use_id,
             status: block.is_error ? 'error' : 'completed',
@@ -937,9 +1024,14 @@ async function buildQueryOptions(s, sessionId, prompt) {
     }
   }
   const claudeCodePath = await resolveClaudeCliBinaryWithInstall()
+  const workbenchMcpServers = await loadWorkbenchMcpServers(s, sessionId)
   const queryOptions = {
     cwd,
-    systemPrompt: { type: 'preset', preset: 'claude_code' },
+    systemPrompt: {
+      type: 'preset',
+      preset: 'claude_code',
+      ...(workbenchMcpServers ? { append: WORKBENCH_BROWSER_SYSTEM_PROMPT } : {}),
+    },
     tools: { type: 'preset', preset: 'claude_code' },
     includePartialMessages: true,
     promptSuggestions: true,
@@ -952,6 +1044,7 @@ async function buildQueryOptions(s, sessionId, prompt) {
     // default is off.
     thinking: { type: 'adaptive' },
   }
+  if (workbenchMcpServers) queryOptions.mcpServers = workbenchMcpServers
   if (sdkMode && sdkMode !== 'default') queryOptions.permissionMode = sdkMode
   if (s.permissionMode === 'bypassPermissions') queryOptions.allowDangerouslySkipPermissions = true
   const runtimeEffort = runtimeEffortForMode(s.effort)
@@ -1017,6 +1110,7 @@ async function ensureLiveQuery(s, sessionId, sdk, prompt) {
     enableWorkflows: queryOptions.settings?.enableWorkflows === true,
     hasClaudePath: typeof queryOptions.pathToClaudeCodeExecutable === 'string',
     pluginCount: Array.isArray(queryOptions.plugins) ? queryOptions.plugins.length : 0,
+    workbenchBrowserMcp: Boolean(queryOptions.mcpServers?.['workbench-browser']),
   })
   const live = new LiveQuery({
     sdk,

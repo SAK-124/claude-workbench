@@ -38,6 +38,9 @@ export interface VisualElementContext {
   domExcerpt: string
   rect: VisualRect
   tagName: string
+  xpath?: string
+  attributes?: Record<string, string>
+  innerText?: string
   componentName?: string
   componentHierarchy?: string[]
   propsSummary?: Record<string, unknown>
@@ -48,6 +51,19 @@ export interface VisualElementContext {
   cssVariables: Record<string, string>
   stylesheetReferences: string[]
   accessibility: VisualAccessibility
+  pseudoElements?: {
+    before?: Record<string, string>
+    after?: Record<string, string>
+  }
+  interactionState?: {
+    hover?: boolean
+    active?: boolean
+    focus?: boolean
+    focusWithin?: boolean
+  }
+  parent?: { tagName: string; attributes?: Record<string, string> }
+  siblings?: { tagName: string }[]
+  children?: { tagName: string }[]
   elementScreenshotPath?: string
 }
 
@@ -78,6 +94,8 @@ export interface VisualContextPacketV1 {
     screenshotPath?: string
   }
   elements: VisualElementContext[]
+  /** Optional user annotation submitted from the in-preview mini composer. */
+  prompt?: string
   runtime: {
     console: RuntimeConsoleIssue[]
     network: RuntimeNetworkIssue[]
@@ -86,13 +104,20 @@ export interface VisualContextPacketV1 {
   truncated: boolean
 }
 
+export interface AgentMessageAttachments {
+  contextPackets: string[]
+  images: string[]
+  files: string[]
+}
+
 export type AgentEvent =
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'session.started'; sessionId: string; timestamp: number }
-  | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'message'; sessionId: string; role: 'user' | 'assistant'; text: string; timestamp: number }
+  | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'message'; sessionId: string; role: 'user' | 'assistant'; text: string; attachments?: AgentMessageAttachments; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'tool.started' | 'tool.completed'; sessionId: string; toolId: string; name: string; summary?: string; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'file.changed'; sessionId: string; path: string; operation: 'add' | 'modify' | 'delete' | 'rename'; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'permission.requested'; sessionId: string; requestId: string; title: string; detail?: string; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'context.updated'; sessionId: string; usedTokens: number; contextWindow: number; estimated: boolean; timestamp: number }
+  | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'context.compacted'; sessionId: string; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'subagent.updated'; sessionId: string; subagentId: string; label: string; status: 'pending' | 'running' | 'completed' | 'failed'; timestamp: number }
   | { version: typeof WORKBENCH_PROTOCOL_VERSION; type: 'session.completed' | 'session.failed'; sessionId: string; message?: string; timestamp: number }
 
@@ -107,6 +132,9 @@ export interface AgentCapabilities {
   interrupt: boolean
   models: string[]
   effortLevels: string[]
+  modelControl?: boolean
+  effortControl?: boolean
+  addDirectories?: boolean
   fastMode: 'available' | 'disabled' | 'unknown'
   reason?: string
 }

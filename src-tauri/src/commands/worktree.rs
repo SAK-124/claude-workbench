@@ -14,6 +14,7 @@ use crate::subprocess::hide_console_window;
 use crate::window_registry;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -248,7 +249,7 @@ fn allocate_worktree_slot(worktree_base: &Path, git_root: &Path) -> (PathBuf, St
         let token = base.wrapping_add(counter) & 0xffff_ffff;
         let short_id = format!("{token:08x}");
         let worktree_path = worktree_base.join(&short_id);
-        let branch_name = format!("bat/worktree-{short_id}");
+        let branch_name = format!("workbench/session-{short_id}");
         if !worktree_path.exists()
             && !run_git_ok(git_root, &["rev-parse", "--verify", &branch_name])
         {
@@ -279,10 +280,40 @@ fn get_branch(cwd: &Path) -> String {
 }
 
 fn worktree_git_root_from_path(worktree_path: &str) -> Option<PathBuf> {
-    Path::new(worktree_path)
+    let worktree = Path::new(worktree_path);
+    if let Ok(common_dir) = run_git(
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        DEFAULT_TIMEOUT,
+        1024 * 1024,
+    ) {
+        let common = PathBuf::from(common_dir);
+        if common.file_name() == Some(OsStr::new(".git")) {
+            return common.parent().map(Path::to_path_buf);
+        }
+    }
+    // Legacy repository-local layout fallback.
+    worktree
         .parent()
         .and_then(Path::parent)
         .map(Path::to_path_buf)
+}
+
+fn worktree_base_for(app: Option<&HostContext>, git_root: &Path) -> PathBuf {
+    let Some(data_dir) = app.and_then(HostContext::data_dir_opt) else {
+        return git_root.join(WORKTREE_DIR);
+    };
+    let canonical = git_root
+        .canonicalize()
+        .unwrap_or_else(|_| git_root.to_path_buf());
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(canonical.to_string_lossy().as_bytes())
+    );
+    data_dir
+        .join("workbench")
+        .join("worktrees")
+        .join(&digest[..16])
 }
 
 fn add_worktree_to_git_exclude(git_root: &Path) {
@@ -567,12 +598,14 @@ fn create_worktree_native(
         return Ok(json!({ "success": false, "error": "Not a git repository" }));
     };
     let git_root_path = PathBuf::from(&git_root);
-    let worktree_base = git_root_path.join(WORKTREE_DIR);
+    let worktree_base = worktree_base_for(app.as_ref(), &git_root_path);
     let source_branch = get_branch(&git_root_path);
     let fork_head = rev_parse(&git_root_path, &source_branch);
 
     fs::create_dir_all(&worktree_base).map_err(|err| bridge_error(err.to_string()))?;
-    add_worktree_to_git_exclude(&git_root_path);
+    if worktree_base.starts_with(&git_root_path) {
+        add_worktree_to_git_exclude(&git_root_path);
+    }
 
     // The host owns the filesystem, so it — not the client — picks the worktree
     // folder and branch. The name used to be the client session id's first 8
@@ -1385,18 +1418,40 @@ fn worktree_status_native(state: &WorktreeState, session_id: String) -> Value {
     let source_branch = resolve_source_branch(state, &mut info);
     let git_root_path = PathBuf::from(&info.git_root);
     let git_root = git_root_path.as_path();
+    // Compare the source branch with the worktree's current filesystem, not
+    // only its committed branch tip. This makes review truthful before the
+    // agent has committed its changes.
     let diff = if source_branch.is_empty() {
         String::new()
     } else {
-        let range = format!("{source_branch}...{}", info.branch_name);
         run_git(
-            git_root,
-            &["diff", &range],
+            Path::new(&info.worktree_path),
+            &["diff", &source_branch, "--"],
             DEFAULT_TIMEOUT,
             MAX_OUTPUT_BYTES,
         )
         .unwrap_or_default()
     };
+    let porcelain = run_git(
+        Path::new(&info.worktree_path),
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+        DEFAULT_TIMEOUT,
+        MAX_OUTPUT_BYTES,
+    )
+    .unwrap_or_default();
+    let changed_files = porcelain
+        .lines()
+        .filter_map(|line| line.get(3..).map(str::trim))
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let untracked_files = porcelain
+        .lines()
+        .filter(|line| line.starts_with("?? "))
+        .filter_map(|line| line.get(3..).map(str::trim))
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
 
     let mut merged_kind: Option<MergedKind> = None;
     if !source_branch.is_empty() {
@@ -1434,9 +1489,49 @@ fn worktree_status_native(state: &WorktreeState, session_id: String) -> Value {
         "branchName": info.branch_name,
         "worktreePath": info.worktree_path,
         "sourceBranch": source_branch,
+        "changedFiles": changed_files,
+        "untrackedFiles": untracked_files,
+        "dirty": !porcelain.trim().is_empty(),
         "merged": merged,
         "mergedKind": merged_kind_str,
     })
+}
+
+fn commit_worktree_native(state: &WorktreeState, session_id: String, message: String) -> Value {
+    let Some(info) = state.get(&session_id) else {
+        return json!({ "success": false, "error": "worktree.commit: unknown session" });
+    };
+    let message = message.trim();
+    if message.is_empty() || message.len() > 200 || message.contains('\0') {
+        return json!({ "success": false, "error": "Commit message must contain 1 to 200 characters" });
+    }
+    let worktree = Path::new(&info.worktree_path);
+    let result = (|| -> Result<Value, String> {
+        run_git(
+            worktree,
+            &["add", "-A", "--"],
+            DEFAULT_TIMEOUT,
+            MAX_OUTPUT_BYTES,
+        )?;
+        let staged = run_git(
+            worktree,
+            &["diff", "--cached", "--name-only"],
+            DEFAULT_TIMEOUT,
+            MAX_OUTPUT_BYTES,
+        )?;
+        if staged.trim().is_empty() {
+            return Ok(json!({ "success": true, "nothingToCommit": true }));
+        }
+        run_git(
+            worktree,
+            &["commit", "-m", message],
+            DEFAULT_TIMEOUT,
+            MAX_OUTPUT_BYTES,
+        )?;
+        let commit = rev_parse(worktree, "HEAD");
+        Ok(json!({ "success": true, "commit": commit }))
+    })();
+    result.unwrap_or_else(|error| json!({ "success": false, "error": error }))
 }
 
 fn ensure_clean(git_root: &Path) -> Result<(), String> {
@@ -1743,6 +1838,30 @@ pub async fn worktree_status(
     worktree_status_local((*state).clone(), session_id).await
 }
 
+pub async fn worktree_commit_local(
+    state: WorktreeState,
+    session_id: String,
+    message: String,
+) -> Result<Value, BridgeError> {
+    crate::async_rt::spawn_blocking(move || commit_worktree_native(&state, session_id, message))
+        .await
+        .map_err(|err| BridgeError {
+            message: format!("worktree.commit worker failed: {err}"),
+        })
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn worktree_commit(
+    state: State<'_, WorktreeState>,
+    session_id: String,
+    message: String,
+) -> Result<Value, BridgeError> {
+    // Workbench remote access is compile-disabled. Keep committing local and
+    // explicit so a renderer can never mutate an unseen remote repository.
+    worktree_commit_local((*state).clone(), session_id, message).await
+}
+
 pub async fn worktree_merge_local(
     state: WorktreeState,
     session_id: String,
@@ -1891,7 +2010,10 @@ mod tests {
         );
         // Surfaced under --nocapture so a failure elsewhere shows which pnpm
         // this machine actually resolved.
-        eprintln!("pnpm resolved to {} reporting {version}", pnpm_bin.display());
+        eprintln!(
+            "pnpm resolved to {} reporting {version}",
+            pnpm_bin.display()
+        );
     }
 
     /// A stand-in environment, so each platform's rules can be asserted from
@@ -1918,7 +2040,11 @@ mod tests {
             fake_env(&[("APPDATA", r"C:\Users\dev\AppData\Roaming")]),
         );
         assert!(
-            windows.contains(&PathBuf::from(r"C:\Users\dev\AppData\Roaming").join("npm").join("pnpm.cmd")),
+            windows.contains(
+                &PathBuf::from(r"C:\Users\dev\AppData\Roaming")
+                    .join("npm")
+                    .join("pnpm.cmd")
+            ),
             "windows candidates missed npm's global prefix: {windows:?}"
         );
 
@@ -1948,7 +2074,12 @@ mod tests {
     fn candidates_cover_the_standalone_installer_home() {
         let macos = pnpm_candidates(PnpmHost::MacOs, fake_env(&[("HOME", "/Users/dev")]));
         assert!(
-            macos.contains(&PathBuf::from("/Users/dev").join("Library").join("pnpm").join("pnpm")),
+            macos.contains(
+                &PathBuf::from("/Users/dev")
+                    .join("Library")
+                    .join("pnpm")
+                    .join("pnpm")
+            ),
             "macos candidates missed ~/Library/pnpm: {macos:?}"
         );
 
@@ -2007,7 +2138,8 @@ mod tests {
                         candidate.display()
                     ),
                     PnpmHost::MacOs | PnpmHost::Linux => assert_eq!(
-                        extension, None,
+                        extension,
+                        None,
                         "{} would not exist on {host:?}",
                         candidate.display()
                     ),

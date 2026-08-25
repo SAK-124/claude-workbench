@@ -5,6 +5,8 @@
 
 import * as assert from 'node:assert/strict'
 
+;(globalThis as { __WORKBENCH_TEST_LEGACY_SURFACES__?: boolean }).__WORKBENCH_TEST_LEGACY_SURFACES__ = true
+
 // jsdom-free: we synthesise a globalThis.window that the adapter inspects.
 type TauriInvoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
 type WinShape = {
@@ -72,15 +74,21 @@ async function run() {
       if (cmd === 'fs_list_dirs') return { current: '/x', parent: null, entries: [] } as unknown as T
       if (cmd === 'fs_mkdir') return { path: '/x/foo' } as unknown as T
       if (cmd === 'fs_delete_path') return { path: '/x/foo' } as unknown as T
+      if (cmd === 'fs_create_workspace_entry') return { path: '/x/new.ts' } as unknown as T
+      if (cmd === 'fs_rename_workspace_entry') return { path: '/x/renamed.ts' } as unknown as T
+      if (cmd === 'fs_remove_workspace_entry') return { path: '/x/renamed.ts' } as unknown as T
       if (cmd === 'fs_quick_locations') return [{ name: 'Home', path: '/home/me', kind: 'home' }] as unknown as T
       if (cmd === 'fs_search') return [{ name: 'hit.txt', path: '/x/hit.txt', isDirectory: false }] as unknown as T
+      if (cmd === 'fs_search_text') return [{ path: '/x/src/hit.ts', line: 4, column: 3, preview: 'const hit = true' }] as unknown as T
       if (cmd === 'fs_resolve_path_links') {
         return [{ rawPath: 'src/main.ts:3', path: '/x/src/main.ts', exists: true, line: 3 }] as unknown as T
       }
       if (cmd === 'fs_watch') return true as unknown as T
       if (cmd === 'fs_unwatch') return true as unknown as T
+      if (cmd === 'fs_save_temp_text') return '/tmp/pasted-text.txt' as unknown as T
       if (cmd === 'image_read_as_data_url') return 'data:image/png;base64,xx' as unknown as T
       if (cmd === 'image_save_data_url') return '/x/saved.png' as unknown as T
+      if (cmd === 'image_save_temp_data_url') return '/tmp/pasted-image.png' as unknown as T
       if (cmd === 'pty_create') return 'term-1' as unknown as T
       if (cmd === 'pty_write') return undefined as unknown as T
       if (cmd === 'pty_resize') return undefined as unknown as T
@@ -120,6 +128,9 @@ async function run() {
       if (cmd === 'workspace_reattach') return true as unknown as T
       if (cmd === 'workspace_move_to_window') return true as unknown as T
       if (cmd === 'workbench_preview_profile_dir') return '/app-data/preview/workspace-1' as unknown as T
+      if (cmd === 'workbench_preview_validate_cwd') return '/repo/app' as unknown as T
+      if (cmd === 'workbench_metadata_get') return { url: 'http://127.0.0.1:5173' } as unknown as T
+      if (cmd === 'workbench_metadata_set') return undefined as unknown as T
       if (cmd === 'workbench_preview_bridge_start') {
         return {
           sessionId: 'bridge-1',
@@ -150,6 +161,12 @@ async function run() {
       if (cmd === 'git_get_status') {
         return [{ status: 'M', file: 'a.ts' }] as unknown as T
       }
+      if (cmd === 'git_stage' || cmd === 'git_unstage' || cmd === 'git_revert_file') {
+        return { ok: true, filePath: 'a.ts' } as unknown as T
+      }
+      if (cmd === 'workbench_claude_session_read') return '{"type":"user"}\n' as unknown as T
+      if (cmd === 'workbench_claude_context_stage') return { path: '/data/context.json' } as unknown as T
+      if (cmd === 'workbench_claude_context_cleanup') return true as unknown as T
       if (cmd === 'app_get_window_id') return 'main' as unknown as T
       if (cmd === 'app_get_window_index') return 1 as unknown as T
       if (cmd === 'app_get_launch_profile') return null as unknown as T
@@ -253,6 +270,7 @@ async function run() {
       if (cmd === 'worktree_create') return { success: false, error: 'stub' } as unknown as T
       if (cmd === 'worktree_remove') return { success: false, error: 'stub' } as unknown as T
       if (cmd === 'worktree_status') return null as unknown as T
+      if (cmd === 'worktree_commit') return { success: false, error: 'stub' } as unknown as T
       if (cmd === 'worktree_merge') return { success: false, error: 'stub' } as unknown as T
       if (cmd === 'worktree_rehydrate') return { success: false } as unknown as T
       if (cmd === 'agent_list_presets') return [] as unknown as T
@@ -284,7 +302,9 @@ async function run() {
     // systemVersion resolves asynchronously (app_get_system_version) and is
     // cached in the module; give the pending invoke a tick to settle before
     // asserting the final value.
-    await new Promise(resolve => setTimeout(resolve, 0))
+    for (let attempt = 0; attempt < 20 && mod.host.systemVersion !== '10.0.26220'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
     assert.equal(mod.host.systemVersion, '10.0.26220')
 
     const loaded = await mod.host.settings.load()
@@ -350,17 +370,24 @@ async function run() {
     assert.deepEqual(made, { path: '/x/foo' })
     const removed = await mod.host.fs.deletePath('/x/foo')
     assert.deepEqual(removed, { path: '/x/foo' })
+    assert.deepEqual(await mod.host.fs.createWorkspaceEntry('/x', '/x', 'new.ts', false), { path: '/x/new.ts' })
+    assert.deepEqual(await mod.host.fs.renameWorkspaceEntry('/x', '/x/new.ts', 'renamed.ts'), { path: '/x/renamed.ts' })
+    assert.deepEqual(await mod.host.fs.removeWorkspaceEntry('/x', '/x/renamed.ts'), { path: '/x/renamed.ts' })
     const ql = await mod.host.fs.quickLocations()
     assert.deepEqual(ql, [{ name: 'Home', path: '/home/me', kind: 'home' }])
     const found = await mod.host.fs.search('/x', 'hit')
     assert.deepEqual(found, [{ name: 'hit.txt', path: '/x/hit.txt', isDirectory: false }])
     const filesOnly = await mod.host.fs.search('/x', 'hit', true)
     assert.deepEqual(filesOnly, [{ name: 'hit.txt', path: '/x/hit.txt', isDirectory: false }])
+    assert.deepEqual(await mod.host.fs.searchText('/x', 'hit'), [
+      { path: '/x/src/hit.ts', line: 4, column: 3, preview: 'const hit = true' },
+    ])
     assert.deepEqual(await mod.host.fs.resolvePathLinks('/x', ['src/main.ts:3']), [
       { rawPath: 'src/main.ts:3', path: '/x/src/main.ts', exists: true, line: 3 },
     ])
     assert.equal(await mod.host.fs.watch('/x'), true)
     assert.equal(await mod.host.fs.unwatch('/x'), true)
+    assert.equal(await mod.host.fs.saveTempText('large pasted text', 'notes.txt'), '/tmp/pasted-text.txt')
     const unsubFsChanged = mod.host.fs.onChanged(() => {})
     assert.equal(typeof unsubFsChanged, 'function')
     unsubFsChanged()
@@ -368,6 +395,7 @@ async function run() {
     const dataUrl = await mod.host.image.readAsDataUrl('/x/img.png')
     assert.equal(dataUrl, 'data:image/png;base64,xx')
     assert.equal(await mod.host.image.saveDataUrl('data:image/png;base64,xx', 'saved.png'), '/x/saved.png')
+    assert.equal(await mod.host.image.saveTempDataUrl('data:image/png;base64,xx', 'pasted-image.png'), '/tmp/pasted-image.png')
 
     const ptyId = await mod.host.pty.create({
       id: 'term-1', cwd: '/x', type: 'terminal',
@@ -424,6 +452,9 @@ async function run() {
     assert.equal(mod.host.workspace.getDetachedId(), null)
 
     assert.equal(await mod.host.preview.profileDir('workspace-1'), '/app-data/preview/workspace-1')
+    assert.equal(await mod.host.preview.validateCwd('/repo', '/repo/app'), '/repo/app')
+    assert.deepEqual(await mod.host.workbenchMetadata.get('workspace-1', 'preview.config'), { url: 'http://127.0.0.1:5173' })
+    await mod.host.workbenchMetadata.set('workspace-1', 'preview.config', { width: 1024 })
     assert.deepEqual(await mod.host.preview.startBridge('workspace-1', '/repo', 'http://127.0.0.1:5173'), {
       sessionId: 'bridge-1',
       endpoint: 'http://127.0.0.1:43123/v1/selection/bridge-1',
@@ -433,11 +464,9 @@ async function run() {
     await mod.host.preview.evalPicker('workbench-preview-workspace-1', 'void 0')
     await mod.host.preview.stopBridge('bridge-1')
 
-    const version = await mod.host.update.getVersion()
-    assert.equal(version, '0.1.0')
-    // update.check now routes through the sidecar.
-    const updateInfo = await mod.host.update.check()
-    assert.deepEqual(updateInfo, { hasUpdate: false, currentVersion: '0.1.0', latestRelease: null })
+    assert.throws(() => mod.host.update.getVersion, /not yet implemented/)
+    assert.throws(() => mod.host.runtime.install, /not yet implemented/)
+    assert.throws(() => mod.host.codex.accountLogin, /not yet implemented/)
     // Renderer log forwarding takes any arg shape and packs into `args`.
     await mod.host.debug.log('boot', { phase: 1 }, 42)
     assert.equal(await mod.host.debug.openLogsFolder(), true)
@@ -462,6 +491,12 @@ async function run() {
     assert.equal(root, '/repo')
     const status = await mod.host.git.getStatus('/repo')
     assert.deepEqual(status, [{ status: 'M', file: 'a.ts' }])
+    assert.deepEqual(await mod.host.git.stage('/repo', 'a.ts'), { ok: true, filePath: 'a.ts' })
+    assert.deepEqual(await mod.host.git.unstage('/repo', 'a.ts'), { ok: true, filePath: 'a.ts' })
+    assert.deepEqual(await mod.host.git.revertFile('/repo', 'a.ts'), { ok: true, filePath: 'a.ts' })
+    assert.equal(await mod.host.claude.readWorkbenchSession('/repo', 'session-1'), '{"type":"user"}\n')
+    assert.deepEqual(await mod.host.claude.stageWorkbenchContext('session-1', '{}'), { path: '/data/context.json' })
+    assert.equal(await mod.host.claude.cleanupWorkbenchContext('session-1'), true)
 
     // app.* — Tauri window/profile shell.
     assert.equal(await mod.host.app.getWindowId(), 'main')
@@ -648,21 +683,16 @@ async function run() {
     // Read-only metadata reaches the sidecar through stub returns.
     assert.equal(await mod.host.claude.getCliPath(), '')
     assert.deepEqual(await mod.host.claude.listSessions('/cwd'), [])
-    assert.deepEqual(await mod.host.claude.listSessions('/cwd', 'codex'), [])
     assert.deepEqual(await mod.host.claude.scanSkills('/cwd'), [])
     assert.equal(await mod.host.claude.cleanupWorktree('s-1', true), true)
     assert.equal(await mod.host.claude.setAutoContinue('s-1', { enabled: true }), true)
     assert.deepEqual(await mod.host.claude.getAutoContinue('s-1'), { enabled: false, max: 0, used: 0, prompt: '' })
     assert.equal(await mod.host.claude.setPermissionMode('s-1', 'acceptEdits'), true)
-    assert.equal(await mod.host.claude.setCodexSandboxMode('s-1', 'workspace-write'), true)
-    assert.equal(await mod.host.claude.setCodexApprovalPolicy('s-1', 'on-request'), true)
     assert.equal(await mod.host.claude.setModel('s-1', 'claude-opus-4-7'), true)
     assert.equal(await mod.host.claude.setEffort('s-1', 'high'), true)
     assert.equal(await mod.host.claude.resetSession('s-1'), true)
     assert.deepEqual(await mod.host.claude.getSupportedModels('s-1'), [])
     assert.deepEqual(await mod.host.claude.getSupportedEfforts('s-1'), [])
-    assert.deepEqual(await mod.host.claude.getSupportedCodexSandboxModes('s-1'), [])
-    assert.deepEqual(await mod.host.claude.getSupportedCodexApprovalPolicies('s-1'), [])
     assert.deepEqual(await mod.host.claude.getSupportedCommands('s-1'), [])
     assert.deepEqual(await mod.host.claude.getSupportedAgents('s-1'), [])
     assert.equal(await mod.host.claude.getAccountInfo('s-1'), null)
@@ -698,6 +728,9 @@ async function run() {
       success: false, error: 'stub',
     })
     assert.equal(await mod.host.worktree.status('s-1'), null)
+    assert.deepEqual(await mod.host.worktree.commit('s-1', 'Workbench changes'), {
+      success: false, error: 'stub',
+    })
     assert.deepEqual(await mod.host.worktree.merge('s-1', 'merge'), {
       success: false, error: 'stub',
     })
@@ -706,8 +739,7 @@ async function run() {
       { success: false },
     )
 
-    // agent.listPresets — single call.
-    assert.deepEqual(await mod.host.agent.listPresets(), [])
+    assert.throws(() => mod.host.agent.listPresets, /not yet implemented/)
 
     // workerBuffer.* — Rust-backed in-process state.
     assert.equal(await mod.host.workerBuffer.init('p1'), true)
@@ -715,23 +747,8 @@ async function run() {
     assert.equal(await mod.host.workerBuffer.readAll('p1'), '')
     assert.equal(await mod.host.workerBuffer.clear('p1'), true)
 
-    // remote.* / tunnel.* — Phase 3 stubs returning shaped objects so the
-    // renderer's polling clientStatus / serverStatus doesn't crash on
-    // .connected / .running destructuring.
-    assert.deepEqual(await mod.host.remote.startServer({ port: 9876 }), { error: 'stub' })
-    assert.equal(await mod.host.remote.stopServer(), false)
-    const srvStatus = await mod.host.remote.serverStatus()
-    assert.equal((srvStatus as { running: boolean }).running, false)
-    assert.deepEqual(await mod.host.remote.connect('h', 9876, 't', 'fp'), { error: 'stub' })
-    // connect with optional label
-    await mod.host.remote.connect('h', 9876, 't', 'fp', 'lbl')
-    assert.equal(await mod.host.remote.disconnect(), false)
-    assert.deepEqual(await mod.host.remote.clientStatus(), { connected: false, info: null })
-    assert.deepEqual(await mod.host.remote.testConnection('h', 9876, 't', 'fp'), {
-      ok: false, error: 'stub',
-    })
-    assert.deepEqual(await mod.host.remote.listProfiles('h', 9876, 't', 'fp'), { error: 'stub' })
-    assert.deepEqual(await mod.host.tunnel.getConnection(), { error: 'stub' })
+    assert.throws(() => mod.host.remote.startServer, /not yet implemented/)
+    assert.throws(() => mod.host.tunnel.getConnection, /not yet implemented/)
 
     const calledCommands = new Set(invokeCalls.map(call => call.cmd))
     for (const cmd of [
@@ -740,10 +757,10 @@ async function run() {
       'fs_unwatch',
       'claude_stop_task',
       'claude_resume_session',
-      'claude_set_codex_sandbox_mode',
-      'claude_set_codex_approval_policy',
       'settings_clear_terminal_history',
       'image_save_data_url',
+      'image_save_temp_data_url',
+      'fs_save_temp_text',
       'clipboard_save_image',
       'clipboard_write_image',
       'pty_get_viewport_state',
@@ -754,6 +771,7 @@ async function run() {
       'debug_open_logs_folder',
       'worktree_create',
       'worktree_rehydrate',
+      'worktree_commit',
     ]) {
       assert.ok(calledCommands.has(cmd), `${cmd} must route through Tauri invoke`)
     }
@@ -789,14 +807,20 @@ async function run() {
       { cmd: 'fs_list_dirs', args: { dirPath: '/x', includeHidden: true } },
       { cmd: 'fs_mkdir', args: { parentPath: '/x', name: 'foo' } },
       { cmd: 'fs_delete_path', args: { targetPath: '/x/foo' } },
+      { cmd: 'fs_create_workspace_entry', args: { rootPath: '/x', parentPath: '/x', name: 'new.ts', isDirectory: false } },
+      { cmd: 'fs_rename_workspace_entry', args: { rootPath: '/x', targetPath: '/x/new.ts', newName: 'renamed.ts' } },
+      { cmd: 'fs_remove_workspace_entry', args: { rootPath: '/x', targetPath: '/x/renamed.ts' } },
       { cmd: 'fs_quick_locations', args: undefined },
       { cmd: 'fs_search', args: { dirPath: '/x', query: 'hit' } },
       { cmd: 'fs_search', args: { dirPath: '/x', query: 'hit', filesOnly: true } },
+      { cmd: 'fs_search_text', args: { dirPath: '/x', query: 'hit' } },
       { cmd: 'fs_resolve_path_links', args: { cwd: '/x', rawPaths: ['src/main.ts:3'] } },
       { cmd: 'fs_watch', args: { dirPath: '/x' } },
       { cmd: 'fs_unwatch', args: { dirPath: '/x' } },
+      { cmd: 'fs_save_temp_text', args: { content: 'large pasted text', defaultName: 'notes.txt' } },
       { cmd: 'image_read_as_data_url', args: { path: '/x/img.png' } },
       { cmd: 'image_save_data_url', args: { dataUrl: 'data:image/png;base64,xx', defaultName: 'saved.png' } },
+      { cmd: 'image_save_temp_data_url', args: { dataUrl: 'data:image/png;base64,xx', defaultName: 'pasted-image.png' } },
       { cmd: 'pty_create', args: { options: { id: 'term-1', cwd: '/x', type: 'terminal' } } },
       { cmd: 'pty_write', args: { id: 'term-1', data: 'echo hi\n' } },
       { cmd: 'pty_resize', args: { id: 'term-1', cols: 120, rows: 32 } },
@@ -830,6 +854,9 @@ async function run() {
         },
       },
       { cmd: 'workbench_preview_profile_dir', args: { workspaceId: 'workspace-1' } },
+      { cmd: 'workbench_preview_validate_cwd', args: { workspaceRoot: '/repo', cwd: '/repo/app' } },
+      { cmd: 'workbench_metadata_get', args: { workspaceId: 'workspace-1', key: 'preview.config' } },
+      { cmd: 'workbench_metadata_set', args: { workspaceId: 'workspace-1', key: 'preview.config', value: { width: 1024 } } },
       {
         cmd: 'workbench_preview_bridge_start',
         args: { workspaceId: 'workspace-1', workspaceRoot: '/repo', origin: 'http://127.0.0.1:5173' },
@@ -839,8 +866,6 @@ async function run() {
         args: { webviewLabel: 'workbench-preview-workspace-1', script: 'void 0' },
       },
       { cmd: 'workbench_preview_bridge_stop', args: { sessionId: 'bridge-1' } },
-      { cmd: 'update_get_version', args: undefined },
-      { cmd: 'update_check', args: undefined },
       { cmd: 'debug_log', args: { args: ['boot', { phase: 1 }, 42] } },
       { cmd: 'debug_open_logs_folder', args: undefined },
       { cmd: 'git_get_github_url', args: { folderPath: '/repo' } },
@@ -853,6 +878,12 @@ async function run() {
       { cmd: 'git_get_diff_files', args: { cwd: '/repo', commitHash: undefined } },
       { cmd: 'git_get_root', args: { cwd: '/repo' } },
       { cmd: 'git_get_status', args: { cwd: '/repo' } },
+      { cmd: 'git_stage', args: { cwd: '/repo', filePath: 'a.ts' } },
+      { cmd: 'git_unstage', args: { cwd: '/repo', filePath: 'a.ts' } },
+      { cmd: 'git_revert_file', args: { cwd: '/repo', filePath: 'a.ts' } },
+      { cmd: 'workbench_claude_session_read', args: { cwd: '/repo', sessionId: 'session-1' } },
+      { cmd: 'workbench_claude_context_stage', args: { sessionId: 'session-1', payload: '{}' } },
+      { cmd: 'workbench_claude_context_cleanup', args: { sessionId: 'session-1' } },
       { cmd: 'app_get_window_id', args: undefined },
       { cmd: 'app_get_window_index', args: undefined },
       { cmd: 'app_get_launch_profile', args: undefined },
@@ -936,15 +967,12 @@ async function run() {
       { cmd: 'claude_account_remove', args: { accountId: 'a-1' } },
       { cmd: 'claude_account_mark_warning_shown', args: undefined },
       { cmd: 'claude_get_cli_path', args: undefined },
-      { cmd: 'claude_list_sessions', args: { cwd: '/cwd', agentKind: undefined } },
-      { cmd: 'claude_list_sessions', args: { cwd: '/cwd', agentKind: 'codex' } },
+      { cmd: 'claude_list_sessions', args: { cwd: '/cwd', agentKind: 'claude' } },
       { cmd: 'claude_scan_skills', args: { cwd: '/cwd' } },
       { cmd: 'claude_cleanup_worktree', args: { sessionId: 's-1', deleteBranch: true } },
       { cmd: 'claude_set_auto_continue', args: { sessionId: 's-1', opts: { enabled: true } } },
       { cmd: 'claude_get_auto_continue', args: { sessionId: 's-1' } },
       { cmd: 'claude_set_permission_mode', args: { sessionId: 's-1', mode: 'acceptEdits' } },
-      { cmd: 'claude_set_codex_sandbox_mode', args: { sessionId: 's-1', mode: 'workspace-write' } },
-      { cmd: 'claude_set_codex_approval_policy', args: { sessionId: 's-1', policy: 'on-request' } },
       { cmd: 'claude_set_model', args: { sessionId: 's-1', model: 'claude-opus-4-7', autoCompactWindow: undefined } },
       { cmd: 'claude_set_effort', args: { sessionId: 's-1', effort: 'high' } },
       { cmd: 'claude_reset_session', args: { sessionId: 's-1' } },
@@ -953,8 +981,6 @@ async function run() {
       // terminal 's-1', so the lookup resolves to undefined.
       { cmd: 'claude_get_supported_models', args: { sessionId: 's-1', agentPreset: undefined } },
       { cmd: 'claude_get_supported_efforts', args: { sessionId: 's-1', agentPreset: undefined } },
-      { cmd: 'claude_get_supported_codex_sandbox_modes', args: { sessionId: 's-1', agentPreset: undefined } },
-      { cmd: 'claude_get_supported_codex_approval_policies', args: { sessionId: 's-1', agentPreset: undefined } },
       { cmd: 'claude_get_supported_commands', args: { sessionId: 's-1', agentPreset: undefined } },
       { cmd: 'claude_get_supported_agents', args: { sessionId: 's-1', agentPreset: undefined } },
       { cmd: 'claude_get_account_info', args: { sessionId: 's-1', agentPreset: undefined } },
@@ -974,23 +1000,13 @@ async function run() {
       { cmd: 'worktree_create', args: { sessionId: 's-1', cwd: '/cwd' } },
       { cmd: 'worktree_remove', args: { sessionId: 's-1', deleteBranch: true } },
       { cmd: 'worktree_status', args: { sessionId: 's-1' } },
+      { cmd: 'worktree_commit', args: { sessionId: 's-1', message: 'Workbench changes' } },
       { cmd: 'worktree_merge', args: { sessionId: 's-1', strategy: 'merge' } },
       { cmd: 'worktree_rehydrate', args: { sessionId: 's-1', cwd: '/cwd', worktreePath: '/wt', branchName: 'feat' } },
-      { cmd: 'agent_list_presets', args: undefined },
       { cmd: 'worker_buffer_init', args: { panelId: 'p1' } },
       { cmd: 'worker_buffer_append', args: { panelId: 'p1', lines: 'line\n' } },
       { cmd: 'worker_buffer_read_all', args: { panelId: 'p1' } },
       { cmd: 'worker_buffer_clear', args: { panelId: 'p1' } },
-      { cmd: 'remote_start_server', args: { options: { port: 9876 } } },
-      { cmd: 'remote_stop_server', args: undefined },
-      { cmd: 'remote_server_status', args: undefined },
-      { cmd: 'remote_connect', args: { host: 'h', port: 9876, token: 't', fingerprint: 'fp', label: undefined } },
-      { cmd: 'remote_connect', args: { host: 'h', port: 9876, token: 't', fingerprint: 'fp', label: 'lbl' } },
-      { cmd: 'remote_disconnect', args: undefined },
-      { cmd: 'remote_client_status', args: undefined },
-      { cmd: 'remote_test_connection', args: { host: 'h', port: 9876, token: 't', fingerprint: 'fp' } },
-      { cmd: 'remote_list_profiles', args: { host: 'h', port: 9876, token: 't', fingerprint: 'fp' } },
-      { cmd: 'tunnel_get_connection', args: undefined },
     ])
   }
 

@@ -16,6 +16,7 @@ export interface AgentSessionOptions {
 export interface AgentPrompt {
   text: string
   imagePaths?: string[]
+  filePaths?: string[]
   contextPacketPaths?: string[]
 }
 
@@ -48,6 +49,7 @@ export function prepareNativePrompt(prompt: AgentPrompt): string {
   const references = [
     ...(prompt.contextPacketPaths || []).map(path => `Context packet: @${path}`),
     ...(prompt.imagePaths || []).map(path => `Visual evidence: @${path}`),
+    ...(prompt.filePaths || []).map(path => `File attachment: @${path}`),
   ]
   return [references.join('\n'), prompt.text.trim()].filter(Boolean).join('\n\n')
 }

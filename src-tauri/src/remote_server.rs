@@ -2,8 +2,6 @@ use crate::account_store;
 use crate::app_data;
 use crate::claude_usage;
 use crate::codex_app_server::{should_handle_codex, CodexAppServerState};
-#[cfg(feature = "desktop")]
-use crate::commands::update as update_cmd;
 use crate::commands::{
     agent as agent_cmd, app as app_cmd, claude as claude_cmd, fs as fs_cmd, git as git_cmd,
     github as github_cmd, image as image_cmd, notification as notification_cmd,
@@ -1825,23 +1823,6 @@ fn invoke_rust_for_remote(
         #[cfg(feature = "desktop")]
         "app:new-window" => profile_id_from_params(channel, params)
             .map(|profile_id| Value::String(app_cmd::app_new_window_for_profile(app, &profile_id))),
-        // Let a paired remote client (e.g. BAT Mobile) drive the desktop host's
-        // self-update: check the per-channel manifest, download+install the new
-        // bundle, then relaunch so it takes effect. Channel defaults to "stable".
-        #[cfg(feature = "desktop")]
-        "app:check-update" => {
-            let update_channel =
-                optional_string_param(params, "channel").unwrap_or_else(|| "stable".to_string());
-            crate::async_rt::block_on(update_cmd::update_check_native(app.clone(), update_channel))
-                .map_err(bridge_error_message)
-        }
-        #[cfg(feature = "desktop")]
-        "app:install-update" => {
-            let update_channel =
-                optional_string_param(params, "channel").unwrap_or_else(|| "stable".to_string());
-            crate::async_rt::block_on(update_cmd::update_install(app.clone(), update_channel))
-                .map_err(bridge_error_message)
-        }
         #[cfg(feature = "desktop")]
         "app:relaunch" => {
             // Ack first, then relaunch on a detached thread so the response
@@ -2000,9 +1981,9 @@ fn invoke_rust_for_remote(
             None => match string_param(params, "sessionId", channel) {
                 Ok(session_id) => {
                     match notification_cmd::get_agent_session_snapshot(&ctx, &session_id) {
-                        Some(session) => {
-                            Ok(claude_cmd::session_meta_from_notification_snapshot(&session))
-                        }
+                        Some(session) => Ok(claude_cmd::session_meta_from_notification_snapshot(
+                            &session,
+                        )),
                         None => return None,
                     }
                 }
@@ -2015,10 +1996,9 @@ fn invoke_rust_for_remote(
             }),
             None => match string_param(params, "sessionId", channel) {
                 Ok(session_id) => {
-                    match notification_cmd::get_agent_session_snapshot(&ctx, &session_id)
-                        .and_then(|session| {
-                            claude_cmd::context_usage_from_notification_snapshot(&session)
-                        }) {
+                    match notification_cmd::get_agent_session_snapshot(&ctx, &session_id).and_then(
+                        |session| claude_cmd::context_usage_from_notification_snapshot(&session),
+                    ) {
                         Some(usage) => Ok(usage),
                         None => return None,
                     }
@@ -2179,7 +2159,9 @@ fn invoke_rust_for_remote(
             // silently showing the wrong window is worse than an error.
             let from_ms = i64_param(params, "fromMs", channel)?;
             let to_ms = i64_param(params, "toMs", channel)?;
-            Ok(latency_store::latency_samples_core(&data_dir, from_ms, to_ms))
+            Ok(latency_store::latency_samples_core(
+                &data_dir, from_ms, to_ms,
+            ))
         }),
         "claude:auth-status" => Ok(claude_cmd::fetch_auth_status_native(&ctx)),
         "claude:account-list" => remote_app_data_dir(ctx, channel).and_then(|data_dir| {

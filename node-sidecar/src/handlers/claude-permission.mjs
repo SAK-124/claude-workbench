@@ -5,6 +5,11 @@
 
 import { registerHandler, sendEvent } from '../lib/protocol.mjs'
 import { sessions, saveSessionConfig } from '../lib/state.mjs'
+import { info as logInfo, warn as logWarn } from '../lib/logger.mjs'
+
+function shortSessionId(sessionId) {
+  return typeof sessionId === 'string' ? sessionId.slice(0, 8) : 'unknown'
+}
 
 // Tools that acceptEdits mode auto-approves without surfacing a UI prompt.
 // Mirror of electron/claude-agent-manager.ts:793.
@@ -70,6 +75,7 @@ export function buildCanUseTool(session, sessionId, toolName, input, opts) {
   // what it could not decide — so the answer is no. Falling through to the prompt
   // below would turn "don't ask me" into a stream of questions.
   if (session.permissionMode === 'dontAsk') {
+    logWarn(`claude.permission(${shortSessionId(sessionId)}): denied tool=${toolName} mode=dontAsk`)
     return {
       behavior: 'deny',
       message: `${toolName} is not pre-approved and permission mode is dontAsk.`,
@@ -88,6 +94,7 @@ export function buildCanUseTool(session, sessionId, toolName, input, opts) {
   // should see. Adding an auto-allow here would delete the safety net that is the
   // entire reason to pick auto over bypassPermissions.
   return new Promise((resolve) => {
+    logInfo(`claude.permission(${shortSessionId(sessionId)}): awaiting user tool=${toolName} mode=${session.permissionMode || 'default'}`)
     const wrappedResolve = toolName === 'ExitPlanMode'
       ? (result) => {
           if (result?.behavior === 'allow') {

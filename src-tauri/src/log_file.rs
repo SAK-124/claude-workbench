@@ -120,7 +120,9 @@ fn open_log(path: &Path) -> std::io::Result<File> {
 }
 
 fn current_len(path: &Path) -> u64 {
-    fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0)
+    fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
 }
 
 fn rotate_if_large(path: &Path, max_bytes: u64) -> std::io::Result<()> {

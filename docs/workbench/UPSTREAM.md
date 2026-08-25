@@ -15,7 +15,7 @@ The upstream `renderer/`, `src-tauri/`, and `node-sidecar/` boundaries are retai
 2. Fetch `upstream-bat` without changing application state.
 3. Review upstream license, dependency, runtime, remote-server, updater, authentication, and permission changes before merging.
 4. Merge the chosen stable upstream commit without rewriting history.
-5. Reapply and verify Workbench invariants: local-first main route, remote auto-start disabled, system Claude default, official Native permission UI, preview capability isolation, checkpoint safety, CSP, and zero telemetry.
+5. Reapply and verify Workbench invariants: local-first main route, no remote/mobile binary or IPC registration, lightweight system-Claude builds, official Native permission UI, preview capability isolation, checkpoint safety, CSP, and zero telemetry.
 6. Run TypeScript, renderer build, Rust tests, sidecar tests, Workbench core tests, production-leak tests, fixture integration tests, and desktop E2E gates.
 7. Update the pin in this document and `THIRD_PARTY_NOTICES.md` only after all gates pass.
 

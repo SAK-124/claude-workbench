@@ -23,19 +23,75 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview, WebviewWindow};
 
 const MAX_READ_BYTES: u64 = 512 * 1024;
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 const RESOLVE_PATH_LINK_LIMIT: usize = 200;
+
+fn safe_temp_text_name(default_name: Option<String>) -> String {
+    let mut name = default_name
+        .unwrap_or_else(|| "pasted-text.txt".into())
+        .chars()
+        .map(|character| match character {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            '\0'..='\u{1F}' => '-',
+            _ => character,
+        })
+        .collect::<String>();
+    while name.ends_with('.') || name.ends_with(' ') {
+        name.pop();
+    }
+    if !name.to_ascii_lowercase().ends_with(".txt") {
+        name.push_str(".txt");
+    }
+    if name.len() > 120 {
+        name.truncate(116);
+        name.push_str(".txt");
+    }
+    name
+}
+
+pub(crate) fn fs_save_temp_text_impl(
+    content: String,
+    default_name: Option<String>,
+) -> Result<String, String> {
+    if content.len() > MAX_WRITE_BYTES {
+        return Err("Pasted text exceeds the 2 MB attachment limit".into());
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let path = std::env::temp_dir().join(format!(
+        "claude-workbench-{millis}-{}-{}",
+        std::process::id(),
+        safe_temp_text_name(default_name)
+    ));
+    fs::write(&path, content).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_save_temp_text(
+    content: String,
+    default_name: Option<String>,
+) -> Result<String, String> {
+    crate::async_rt::spawn_blocking(move || fs_save_temp_text_impl(content, default_name))
+        .await
+        .map_err(|error| error.to_string())?
+}
 
 // Directory names we skip in listings/search — these are typically build
 // outputs or VCS internals, not anything the user wants to wade through.
@@ -62,13 +118,28 @@ const RESOLVE_TEXT_EXTS: &[&str] = &[
 const REMOTE_FS_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "desktop")]
-pub(crate) fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let Some(profile_id) = window_registry::profile_id_for_window(app, window.label()) else {
+fn is_remote_profile_label(app: &AppHandle, window_label: &str) -> bool {
+    let Some(profile_id) = window_registry::profile_id_for_window(app, window_label) else {
         return false;
     };
     profile_cmd::profile_get(app.clone(), profile_id)
         .map(|profile| profile.kind == "remote")
         .unwrap_or(false)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
+    is_remote_profile_label(app, window.label())
+}
+
+#[cfg(feature = "desktop")]
+fn owner_window_label(webview: &Webview) -> String {
+    webview.window().label().to_string()
+}
+
+#[cfg(feature = "desktop")]
+fn is_remote_profile_webview(app: &AppHandle, webview: &Webview) -> bool {
+    is_remote_profile_label(app, &owner_window_label(webview))
 }
 
 #[cfg(feature = "desktop")]
@@ -95,6 +166,29 @@ pub(crate) async fn remote_invoke_for_window(
 }
 
 #[cfg(feature = "desktop")]
+pub(crate) async fn remote_invoke_for_webview(
+    app: &AppHandle,
+    webview: &Webview,
+    channel: &'static str,
+    args: Vec<Value>,
+) -> Option<Result<Value, String>> {
+    if !is_remote_profile_webview(app, webview) {
+        return None;
+    }
+    let remote_client = app.state::<RustRemoteClientState>().inner().clone();
+    let window_label = owner_window_label(webview);
+    let result = crate::async_rt::spawn_blocking(move || {
+        remote_client.invoke(&window_label, channel, args, REMOTE_FS_TIMEOUT)
+    })
+    .await
+    .map_err(|err| format!("remote.invoke {channel} worker failed: {err}"));
+    Some(match result {
+        Ok(value) => value,
+        Err(err) => Err(err),
+    })
+}
+
+#[cfg(feature = "desktop")]
 fn remote_invoke_for_window_blocking(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -106,6 +200,27 @@ fn remote_invoke_for_window_blocking(
     }
     let remote_client = app.state::<RustRemoteClientState>().inner().clone();
     Some(remote_client.invoke(window.label(), channel, args, REMOTE_FS_TIMEOUT))
+}
+
+#[cfg(feature = "desktop")]
+fn remote_invoke_for_webview_blocking(
+    app: &AppHandle,
+    webview: &Webview,
+    channel: &str,
+    args: Vec<Value>,
+) -> Option<Result<Value, String>> {
+    if !is_remote_profile_webview(app, webview) {
+        return None;
+    }
+    let remote_client = app.state::<RustRemoteClientState>().inner().clone();
+    remote_client
+        .invoke(
+            &owner_window_label(webview),
+            channel,
+            args,
+            REMOTE_FS_TIMEOUT,
+        )
+        .into()
 }
 
 fn from_remote_value<T>(value: Value) -> Result<T, String>
@@ -221,9 +336,9 @@ pub(crate) fn fs_read_file_impl(path: String) -> FsReadResult {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_read_file(app: AppHandle, window: WebviewWindow, path: String) -> FsReadResult {
+pub async fn fs_read_file(app: AppHandle, window: Webview, path: String) -> FsReadResult {
     if let Some(result) =
-        remote_invoke_for_window(&app, &window, "fs:readFile", vec![json!(path.clone())]).await
+        remote_invoke_for_webview(&app, &window, "fs:readFile", vec![json!(path.clone())]).await
     {
         return result
             .and_then(from_remote_value)
@@ -316,7 +431,10 @@ pub(crate) fn fs_write_file_impl(
         if current != expected {
             return FsWriteResult {
                 conflict: Some(true),
-                error: Some("The file changed on disk. Reload it or review the conflict before saving.".into()),
+                error: Some(
+                    "The file changed on disk. Reload it or review the conflict before saving."
+                        .into(),
+                ),
                 ..Default::default()
             };
         }
@@ -338,13 +456,13 @@ pub(crate) fn fs_write_file_impl(
 #[tauri::command]
 pub async fn fs_write_file(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     root_path: String,
     path: String,
     content: String,
     expected_sha256: Option<String>,
 ) -> FsWriteResult {
-    if is_remote_profile_window(&app, &window) {
+    if is_remote_profile_webview(&app, &window) {
         return write_error("Workbench editing is unavailable for legacy remote profiles");
     }
     crate::async_rt::spawn_blocking(move || {
@@ -382,8 +500,8 @@ pub(crate) fn fs_home_native(app: &HostContext) -> String {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_home(app: AppHandle, window: WebviewWindow) -> String {
-    if let Some(result) = remote_invoke_for_window(&app, &window, "fs:home", vec![]).await {
+pub async fn fs_home(app: AppHandle, window: Webview) -> String {
+    if let Some(result) = remote_invoke_for_webview(&app, &window, "fs:home", vec![]).await {
         return result
             .and_then(from_remote_value)
             .unwrap_or_else(|_| String::from("/"));
@@ -393,9 +511,9 @@ pub async fn fs_home(app: AppHandle, window: WebviewWindow) -> String {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_readdir(app: AppHandle, window: WebviewWindow, dir_path: String) -> Vec<FsEntry> {
+pub async fn fs_readdir(app: AppHandle, window: Webview, dir_path: String) -> Vec<FsEntry> {
     if let Some(result) =
-        remote_invoke_for_window(&app, &window, "fs:readdir", vec![json!(dir_path.clone())]).await
+        remote_invoke_for_webview(&app, &window, "fs:readdir", vec![json!(dir_path.clone())]).await
     {
         return result.and_then(from_remote_value).unwrap_or_default();
     }
@@ -406,9 +524,9 @@ pub async fn fs_readdir(app: AppHandle, window: WebviewWindow, dir_path: String)
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_is_directory(app: AppHandle, window: WebviewWindow, path: String) -> bool {
+pub async fn fs_is_directory(app: AppHandle, window: Webview, path: String) -> bool {
     if let Some(result) =
-        remote_invoke_for_window(&app, &window, "fs:isDirectory", vec![json!(path.clone())]).await
+        remote_invoke_for_webview(&app, &window, "fs:isDirectory", vec![json!(path.clone())]).await
     {
         return result.and_then(from_remote_value).unwrap_or(false);
     }
@@ -497,11 +615,11 @@ pub struct ListDirsResult {
 #[tauri::command]
 pub async fn fs_list_dirs(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     dir_path: String,
     include_hidden: bool,
 ) -> ListDirsResult {
-    if let Some(result) = remote_invoke_for_window(
+    if let Some(result) = remote_invoke_for_webview(
         &app,
         &window,
         "fs:list-dirs",
@@ -623,15 +741,284 @@ fn validate_dir_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn validate_workspace_entry_name(name: &str) -> Result<&str, &'static str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return Err("Invalid file or folder name");
+    }
+    Ok(trimmed)
+}
+
+fn canonical_workspace_root(root_path: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(root_path)
+        .canonicalize()
+        .map_err(|error| format!("Workspace root is unavailable: {error}"))?;
+    if !root.is_dir() || is_sensitive_path(&root.to_string_lossy()) {
+        return Err("Workspace root is unavailable".into());
+    }
+    Ok(root)
+}
+
+fn canonical_workspace_entry(root: &Path, target_path: &str) -> Result<PathBuf, String> {
+    let requested = PathBuf::from(target_path);
+    let Some(file_name) = requested.file_name() else {
+        return Err("Workspace entry has no file name".into());
+    };
+    let Some(requested_parent) = requested.parent() else {
+        return Err("Workspace entry has no parent".into());
+    };
+    let parent = requested_parent
+        .canonicalize()
+        .map_err(|error| format!("Workspace entry parent is unavailable: {error}"))?;
+    if !parent.starts_with(root) {
+        return Err("Access denied: entry is outside the active workspace".into());
+    }
+    let unresolved = parent.join(file_name);
+    let metadata = fs::symlink_metadata(&unresolved)
+        .map_err(|error| format!("Workspace entry is unavailable: {error}"))?;
+    let target = if metadata.file_type().is_symlink() {
+        unresolved
+    } else {
+        unresolved
+            .canonicalize()
+            .map_err(|error| format!("Workspace entry is unavailable: {error}"))?
+    };
+    if target == root || !target.starts_with(root) {
+        return Err("Access denied: entry is outside the active workspace".into());
+    }
+    if is_sensitive_path(&target.to_string_lossy()) {
+        return Err("Access denied (sensitive path)".into());
+    }
+    Ok(target)
+}
+
+pub(crate) fn fs_create_workspace_entry_impl(
+    root_path: String,
+    parent_path: String,
+    name: String,
+    is_directory: bool,
+) -> PathOrError {
+    let name = match validate_workspace_entry_name(&name) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error.into()),
+                ..Default::default()
+            }
+        }
+    };
+    let root = match canonical_workspace_root(&root_path) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    let parent = match PathBuf::from(&parent_path).canonicalize() {
+        Ok(value) if value.is_dir() && value.starts_with(&root) => value,
+        _ => {
+            return PathOrError {
+                error: Some("Parent is outside the active workspace".into()),
+                ..Default::default()
+            }
+        }
+    };
+    let target = parent.join(name);
+    if target.exists() {
+        return PathOrError {
+            error: Some("A file or folder with that name already exists".into()),
+            ..Default::default()
+        };
+    }
+    let result = if is_directory {
+        fs::create_dir(&target)
+    } else {
+        fs::write(&target, [])
+    };
+    match result {
+        Ok(()) => PathOrError {
+            path: Some(target.to_string_lossy().to_string()),
+            error: None,
+        },
+        Err(error) => PathOrError {
+            error: Some(format!("Unable to create workspace entry: {error}")),
+            ..Default::default()
+        },
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_create_workspace_entry(
+    root_path: String,
+    parent_path: String,
+    name: String,
+    is_directory: bool,
+) -> PathOrError {
+    crate::async_rt::spawn_blocking(move || {
+        fs_create_workspace_entry_impl(root_path, parent_path, name, is_directory)
+    })
+    .await
+    .unwrap_or_else(|error| PathOrError {
+        error: Some(error.to_string()),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn fs_rename_workspace_entry_impl(
+    root_path: String,
+    target_path: String,
+    new_name: String,
+) -> PathOrError {
+    let new_name = match validate_workspace_entry_name(&new_name) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error.into()),
+                ..Default::default()
+            }
+        }
+    };
+    let root = match canonical_workspace_root(&root_path) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    let target = match canonical_workspace_entry(&root, &target_path) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    let Some(parent) = target.parent() else {
+        return PathOrError {
+            error: Some("Workspace entry has no parent".into()),
+            ..Default::default()
+        };
+    };
+    let destination = parent.join(new_name);
+    if destination.exists() {
+        return PathOrError {
+            error: Some("A file or folder with that name already exists".into()),
+            ..Default::default()
+        };
+    }
+    match fs::rename(&target, &destination) {
+        Ok(()) => PathOrError {
+            path: Some(destination.to_string_lossy().to_string()),
+            error: None,
+        },
+        Err(error) => PathOrError {
+            error: Some(format!("Unable to rename workspace entry: {error}")),
+            ..Default::default()
+        },
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_rename_workspace_entry(
+    root_path: String,
+    target_path: String,
+    new_name: String,
+) -> PathOrError {
+    crate::async_rt::spawn_blocking(move || {
+        fs_rename_workspace_entry_impl(root_path, target_path, new_name)
+    })
+    .await
+    .unwrap_or_else(|error| PathOrError {
+        error: Some(error.to_string()),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn fs_remove_workspace_entry_impl(
+    root_path: String,
+    target_path: String,
+) -> PathOrError {
+    let root = match canonical_workspace_root(&root_path) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    let target = match canonical_workspace_entry(&root, &target_path) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    let metadata = match fs::symlink_metadata(&target) {
+        Ok(value) => value,
+        Err(error) => {
+            return PathOrError {
+                error: Some(error.to_string()),
+                ..Default::default()
+            }
+        }
+    };
+    let result = if metadata.file_type().is_symlink() || metadata.is_file() {
+        fs::remove_file(&target)
+    } else if metadata.is_dir() {
+        fs::remove_dir_all(&target)
+    } else {
+        return PathOrError {
+            error: Some("Unsupported workspace entry type".into()),
+            ..Default::default()
+        };
+    };
+    match result {
+        Ok(()) => PathOrError {
+            path: Some(target.to_string_lossy().to_string()),
+            error: None,
+        },
+        Err(error) => PathOrError {
+            error: Some(format!("Unable to delete workspace entry: {error}")),
+            ..Default::default()
+        },
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_remove_workspace_entry(root_path: String, target_path: String) -> PathOrError {
+    crate::async_rt::spawn_blocking(move || fs_remove_workspace_entry_impl(root_path, target_path))
+        .await
+        .unwrap_or_else(|error| PathOrError {
+            error: Some(error.to_string()),
+            ..Default::default()
+        })
+}
+
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn fs_mkdir(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     parent_path: String,
     name: String,
 ) -> PathOrError {
-    if let Some(result) = remote_invoke_for_window(
+    if let Some(result) = remote_invoke_for_webview(
         &app,
         &window,
         "fs:mkdir",
@@ -692,12 +1079,8 @@ pub(crate) fn fs_mkdir_impl(parent_path: String, name: String) -> PathOrError {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_delete_path(
-    app: AppHandle,
-    window: WebviewWindow,
-    target_path: String,
-) -> PathOrError {
-    if let Some(result) = remote_invoke_for_window(
+pub async fn fs_delete_path(app: AppHandle, window: Webview, target_path: String) -> PathOrError {
+    if let Some(result) = remote_invoke_for_webview(
         &app,
         &window,
         "fs:delete-path",
@@ -791,9 +1174,9 @@ fn windows_logical_drive_roots() -> Vec<String> {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn fs_quick_locations(app: AppHandle, window: WebviewWindow) -> Vec<QuickLocation> {
+pub async fn fs_quick_locations(app: AppHandle, window: Webview) -> Vec<QuickLocation> {
     if let Some(result) =
-        remote_invoke_for_window(&app, &window, "fs:quick-locations", vec![]).await
+        remote_invoke_for_webview(&app, &window, "fs:quick-locations", vec![]).await
     {
         return result.and_then(from_remote_value).unwrap_or_default();
     }
@@ -857,6 +1240,17 @@ pub(crate) fn fs_quick_locations_native(app: &HostContext) -> Vec<QuickLocation>
 
 const SEARCH_MAX_DEPTH: usize = 8;
 const SEARCH_MAX_RESULTS: usize = 100;
+const TEXT_SEARCH_MAX_RESULTS: usize = 250;
+const TEXT_SEARCH_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextSearchMatch {
+    path: String,
+    line: usize,
+    column: usize,
+    preview: String,
+}
 
 fn search_walk(
     dir: &Path,
@@ -914,17 +1308,175 @@ pub(crate) fn fs_search_impl(dir_path: String, query: String, files_only: bool) 
     results
 }
 
+fn parse_git_grep_line(root: &Path, raw: &str) -> Option<TextSearchMatch> {
+    let mut parts = raw.splitn(4, ':');
+    let relative = parts.next()?.trim();
+    let line = parts.next()?.parse::<usize>().ok()?;
+    let column = parts.next()?.parse::<usize>().ok()?;
+    let preview = parts
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(2_000)
+        .collect();
+    let path = root.join(relative);
+    Some(TextSearchMatch {
+        path: path.to_string_lossy().to_string(),
+        line,
+        column,
+        preview,
+    })
+}
+
+fn git_text_search(root: &Path, query: &str) -> Option<Vec<TextSearchMatch>> {
+    let mut child = Command::new("git")
+        .args(["-C"])
+        .arg(root)
+        .args([
+            "grep",
+            "--no-color",
+            "-n",
+            "--column",
+            "-I",
+            "-i",
+            "-F",
+            "-e",
+            query,
+            "--",
+            ".",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let mut matches = Vec::new();
+    let mut capped = false;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if let Some(found) = parse_git_grep_line(root, &line) {
+            matches.push(found);
+        }
+        if matches.len() >= TEXT_SEARCH_MAX_RESULTS {
+            capped = true;
+            let _ = child.kill();
+            break;
+        }
+    }
+    let status = child.wait().ok()?;
+    if capped || status.success() || status.code() == Some(1) {
+        Some(matches)
+    } else {
+        None
+    }
+}
+
+fn fallback_text_search(
+    directory: &Path,
+    lower_query: &str,
+    depth: usize,
+    matches: &mut Vec<TextSearchMatch>,
+) {
+    if depth > SEARCH_MAX_DEPTH || matches.len() >= TEXT_SEARCH_MAX_RESULTS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if matches.len() >= TEXT_SEARCH_MAX_RESULTS {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_ignored_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            fallback_text_search(&path, lower_query, depth + 1, matches);
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.len() > TEXT_SEARCH_MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if bytes.iter().take(8_192).any(|byte| *byte == 0) {
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            continue;
+        };
+        for (line_index, line) in content.lines().enumerate() {
+            if let Some(column) = line.to_lowercase().find(lower_query) {
+                matches.push(TextSearchMatch {
+                    path: path.to_string_lossy().to_string(),
+                    line: line_index + 1,
+                    column: column + 1,
+                    preview: line.trim().chars().take(2_000).collect(),
+                });
+            }
+            if matches.len() >= TEXT_SEARCH_MAX_RESULTS {
+                return;
+            }
+        }
+    }
+}
+
+pub(crate) fn fs_search_text_impl(dir_path: String, query: String) -> Vec<TextSearchMatch> {
+    let query = query.trim();
+    if query.is_empty()
+        || query.len() > 500
+        || query
+            .chars()
+            .any(|character| matches!(character, '\0' | '\n' | '\r'))
+    {
+        return Vec::new();
+    }
+    let Ok(root) = fs::canonicalize(&dir_path) else {
+        return Vec::new();
+    };
+    if !root.is_dir() || is_sensitive_path(&root.to_string_lossy()) {
+        return Vec::new();
+    }
+    if let Some(matches) = git_text_search(&root, query) {
+        return matches;
+    }
+    let mut matches = Vec::new();
+    fallback_text_search(&root, &query.to_lowercase(), 0, &mut matches);
+    matches
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn fs_search_text(
+    dir_path: String,
+    query: String,
+) -> Result<Vec<TextSearchMatch>, String> {
+    crate::async_rt::spawn_blocking(move || fs_search_text_impl(dir_path, query))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn fs_search(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     dir_path: String,
     query: String,
     files_only: Option<bool>,
 ) -> Result<Vec<FsEntry>, String> {
     let files_only = files_only.unwrap_or(false);
-    if let Some(result) = remote_invoke_for_window(
+    if let Some(result) = remote_invoke_for_webview(
         &app,
         &window,
         "fs:search",
@@ -1082,11 +1634,11 @@ pub(crate) fn fs_resolve_path_links_impl(
 #[tauri::command]
 pub async fn fs_resolve_path_links(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     cwd: String,
     raw_paths: Vec<String>,
 ) -> Vec<PathLinkResult> {
-    if let Some(result) = remote_invoke_for_window(
+    if let Some(result) = remote_invoke_for_webview(
         &app,
         &window,
         "fs:resolve-path-links",
@@ -1113,12 +1665,12 @@ fn remove_watcher(state: &FsWatcherState, dir_path: &str) -> bool {
 #[tauri::command]
 pub fn fs_watch(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, FsWatcherState>,
     dir_path: String,
 ) -> bool {
     if let Some(result) =
-        remote_invoke_for_window_blocking(&app, &window, "fs:watch", vec![json!(dir_path.clone())])
+        remote_invoke_for_webview_blocking(&app, &window, "fs:watch", vec![json!(dir_path.clone())])
     {
         return result.and_then(from_remote_value).unwrap_or(false);
     }
@@ -1206,11 +1758,11 @@ pub(crate) fn fs_watch_native(app: HostContext, state: &FsWatcherState, dir_path
 #[tauri::command]
 pub fn fs_unwatch(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, FsWatcherState>,
     dir_path: String,
 ) -> bool {
-    if let Some(result) = remote_invoke_for_window_blocking(
+    if let Some(result) = remote_invoke_for_webview_blocking(
         &app,
         &window,
         "fs:unwatch",
@@ -1704,13 +2256,13 @@ pub async fn remote_upload_file_to_host(
 #[tauri::command]
 pub async fn fs_upload_to_dir(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     local_path: String,
     dest_dir: String,
 ) -> Result<String, String> {
-    if is_remote_profile_window(&app, &window) {
+    if is_remote_profile_webview(&app, &window) {
         let remote_client = app.state::<RustRemoteClientState>().inner().clone();
-        let window_label = window.label().to_string();
+        let window_label = owner_window_label(&window);
         return crate::async_rt::spawn_blocking(move || {
             stream_local_file_to_host(
                 &remote_client,
@@ -1735,7 +2287,7 @@ pub async fn fs_upload_to_dir(
 #[tauri::command]
 pub async fn fs_download_file(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     source_path: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt as _;
@@ -1744,10 +2296,10 @@ pub async fn fs_download_file(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "download".into());
-    let remote = if is_remote_profile_window(&app, &window) {
+    let remote = if is_remote_profile_webview(&app, &window) {
         Some((
             app.state::<RustRemoteClientState>().inner().clone(),
-            window.label().to_string(),
+            owner_window_label(&window),
         ))
     } else {
         None
@@ -1843,6 +2395,19 @@ fn stream_host_file_to_local(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn pasted_text_attachment_is_dialog_free_sanitized_and_bounded() {
+        let path =
+            fs_save_temp_text_impl("exact pasted content".into(), Some("notes:<bad>?".into()))
+                .unwrap();
+        assert!(path.ends_with("notes--bad--.txt"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "exact pasted content");
+        let _ = fs::remove_file(path);
+
+        let oversized = "x".repeat(MAX_WRITE_BYTES + 1);
+        assert!(fs_save_temp_text_impl(oversized, None).is_err());
+    }
 
     #[test]
     fn upload_roundtrip_writes_file_to_tmp() {
@@ -2262,6 +2827,26 @@ mod tests {
     }
 
     #[test]
+    fn text_search_returns_line_column_and_skips_generated_directories() {
+        let dir =
+            std::env::temp_dir().join(format!("workbench-text-search-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::write(dir.join("src/main.ts"), "first\n  ImportantNeedle here\n").unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), "ImportantNeedle\n").unwrap();
+
+        let results =
+            fs_search_text_impl(dir.to_string_lossy().to_string(), "importantneedle".into());
+
+        assert_eq!(results.len(), 1);
+        assert!(Path::new(&results[0].path).ends_with(Path::new("src").join("main.ts")));
+        assert_eq!(results[0].line, 2);
+        assert_eq!(results[0].column, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mkdir_rejects_invalid_names() {
         let parent = std::env::temp_dir();
         let r = fs_mkdir_impl(parent.to_string_lossy().into(), "..".into());
@@ -2327,6 +2912,65 @@ mod tests {
             None,
         );
         assert!(!denied.ok);
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workbench_entry_mutations_are_contained() {
+        let base = std::env::temp_dir().join(format!("workbench-entry-{}", std::process::id()));
+        let root = base.join("repo");
+        let outside = base.join("outside.txt");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&outside, b"outside").unwrap();
+
+        let created = fs_create_workspace_entry_impl(
+            root.to_string_lossy().into(),
+            root.to_string_lossy().into(),
+            "notes.md".into(),
+            false,
+        );
+        assert!(created.error.is_none());
+        let renamed = fs_rename_workspace_entry_impl(
+            root.to_string_lossy().into(),
+            created.path.unwrap(),
+            "renamed.md".into(),
+        );
+        assert!(renamed.error.is_none());
+        let removed =
+            fs_remove_workspace_entry_impl(root.to_string_lossy().into(), renamed.path.unwrap());
+        assert!(removed.error.is_none());
+
+        let denied = fs_remove_workspace_entry_impl(
+            root.to_string_lossy().into(),
+            outside.to_string_lossy().into(),
+        );
+        assert!(denied.error.is_some());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workbench_entry_delete_removes_symlink_not_target() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("workbench-link-{}", std::process::id()));
+        let root = base.join("repo");
+        let outside = base.join("outside.txt");
+        let link = root.join("outside-link.txt");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        symlink(&outside, &link).unwrap();
+
+        let removed = fs_remove_workspace_entry_impl(
+            root.to_string_lossy().into(),
+            link.to_string_lossy().into(),
+        );
+        assert!(removed.error.is_none());
+        assert!(!link.exists());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
         let _ = fs::remove_dir_all(&base);
     }

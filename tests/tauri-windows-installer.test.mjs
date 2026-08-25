@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 const tauriConfig = JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
 const nsis = tauriConfig?.bundle?.windows?.nsis
 
-assert.equal(nsis?.installMode, 'perMachine', 'Tauri NSIS must install under Program Files by default')
+assert.equal(nsis?.installMode, 'currentUser', 'The unsigned internal pilot installer must not require administrator access')
 assert.equal(nsis?.template, 'windows/installer.nsi', 'Tauri NSIS must use the project installer template')
 assert.equal(nsis?.installerHooks, 'windows/nsis-hooks.nsh', 'Tauri NSIS must load the installer hook')
 
@@ -29,7 +29,12 @@ assert.match(
 assert.match(
   template,
   /StrCpy \$INSTDIR "\$PROGRAMFILES\\\$\{PRODUCTNAME\}"/,
-  'Tauri NSIS template should default per-machine 32-bit installs to Program Files',
+  'Tauri NSIS template should retain its supported per-machine 32-bit branch',
+)
+assert.match(
+  template,
+  /StrCpy \$INSTDIR "\$LOCALAPPDATA\\Programs\\\$\{PRODUCTNAME\}"/,
+  'Tauri NSIS template should install the internal pilot under the current user profile',
 )
 assert.ok(
   template.indexOf('!insertmacro NSIS_HOOK_PREINSTALL') < template.indexOf('SetOutPath $INSTDIR'),

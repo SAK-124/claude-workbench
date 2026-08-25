@@ -6,15 +6,14 @@ import {
   type VisualElementContext,
   type WorkspaceDescriptor,
 } from '../../shared-protocol/src'
-
-type FiberLike = {
-  return?: FiberLike | null
-  elementType?: unknown
-  type?: unknown
-  memoizedProps?: Record<string, unknown>
-  _debugSource?: { fileName?: string; lineNumber?: number; columnNumber?: number }
-  _debugOwner?: FiberLike | null
-}
+import {
+  componentAncestors,
+  getFiberForElement,
+  resolveComponentName,
+  resolveFiberSource,
+  type FiberLike,
+} from './react-fiber-source'
+import { stagewiseElementContext } from './stagewise-element-context'
 
 export interface VisualPickerOptions {
   workspace: WorkspaceDescriptor
@@ -41,31 +40,10 @@ function identifier(): string {
   return globalThis.crypto?.randomUUID?.() || `visual-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-function componentName(value: unknown): string | undefined {
-  if (typeof value === 'string') return value
-  if (typeof value === 'function') {
-    const named = value as Function & { displayName?: string }
-    return named.displayName || named.name || undefined
-  }
-  if (value && typeof value === 'object') {
-    const candidate = value as { displayName?: unknown; name?: unknown; render?: unknown; type?: unknown }
-    if (typeof candidate.displayName === 'string') return candidate.displayName
-    if (typeof candidate.name === 'string') return candidate.name
-    return componentName(candidate.render) || componentName(candidate.type)
-  }
-  return undefined
-}
-
-function reactFiberFor(element: Element): FiberLike | null {
-  const key = Object.keys(element).find(name => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'))
-  return key ? ((element as unknown as Record<string, unknown>)[key] as FiberLike) : null
-}
-
 function sourceFromFiber(fiber: FiberLike | null): VisualElementContext['source'] {
-  let current = fiber
-  for (let depth = 0; current && depth < 30; depth += 1, current = current.return || current._debugOwner || null) {
-    const source = current._debugSource
-    if (source?.fileName && source.lineNumber) {
+  for (const current of componentAncestors(fiber, 30)) {
+    const source = resolveFiberSource(current)
+    if (source) {
       return {
         path: source.fileName,
         line: source.lineNumber,
@@ -78,9 +56,8 @@ function sourceFromFiber(fiber: FiberLike | null): VisualElementContext['source'
 
 function hierarchyFromFiber(fiber: FiberLike | null): string[] {
   const names: string[] = []
-  let current = fiber
-  for (let depth = 0; current && depth < 20; depth += 1, current = current.return || null) {
-    const name = componentName(current.elementType) || componentName(current.type)
+  for (const current of componentAncestors(fiber)) {
+    const name = resolveComponentName(current)
     if (name && !/^[a-z][a-z0-9-]*$/.test(name) && names[names.length - 1] !== name) names.push(name)
   }
   return names
@@ -88,9 +65,9 @@ function hierarchyFromFiber(fiber: FiberLike | null): string[] {
 
 function safeProps(fiber: FiberLike | null): Record<string, unknown> | undefined {
   const props = fiber?.memoizedProps
-  if (!props) return undefined
+  if (!props || typeof props !== 'object') return undefined
   const output: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(props).slice(0, 40)) {
+  for (const [key, value] of Object.entries(props as Record<string, unknown>).slice(0, 40)) {
     if (/children|password|token|secret|authorization|cookie/i.test(key)) continue
     if (['string', 'number', 'boolean'].includes(typeof value) || value == null) output[key] = value
     else if (Array.isArray(value)) output[key] = `[array:${value.length}]`
@@ -138,14 +115,49 @@ function accessibilityFor(element: Element): VisualElementContext['accessibility
   const role = element.getAttribute('role') || undefined
   const name = element.getAttribute('aria-label') || element.getAttribute('title') || html.innerText?.trim().slice(0, 180) || undefined
   const keyboardReachable = html.tabIndex >= 0 || /^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(element.tagName)
+  const clickInteractive = typeof html.onclick === 'function' || getComputedStyle(element).cursor === 'pointer'
   const issues: string[] = []
   if (/^(BUTTON|A|INPUT)$/.test(element.tagName) && !name) issues.push('Interactive element has no accessible name.')
   if ((role === 'button' || element.tagName === 'BUTTON') && !keyboardReachable) issues.push('Button is not keyboard reachable.')
+  if (element.tagName === 'IMG' && !element.getAttribute('alt')) issues.push('Image has no alt text.')
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(element.tagName)) {
+    const control = element as HTMLInputElement
+    if (!element.getAttribute('aria-label') && !control.labels?.length) issues.push('Form control has no associated label.')
+  }
+  if (clickInteractive && !keyboardReachable && !role) issues.push('Clickable element has no keyboard access or interactive role.')
+  const parseRgb = (raw: string): [number, number, number] | null => {
+    const match = /rgba?\((\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)/.exec(raw)
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null
+  }
+  const luminance = (rgb: [number, number, number]) => {
+    const [red, green, blue] = rgb.map(value => {
+      const normalized = value / 255
+      return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+  }
+  const style = getComputedStyle(element)
+  const foreground = parseRgb(style.color)
+  let backgroundElement: Element | null = element
+  let background: [number, number, number] | null = null
+  while (backgroundElement && !background) {
+    const candidate = getComputedStyle(backgroundElement).backgroundColor
+    if (candidate && candidate !== 'transparent' && !/^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(candidate)) background = parseRgb(candidate)
+    backgroundElement = backgroundElement.parentElement
+  }
+  const contrastRatio = foreground && background
+    ? (Math.max(luminance(foreground), luminance(background)) + 0.05) / (Math.min(luminance(foreground), luminance(background)) + 0.05)
+    : undefined
+  if (contrastRatio && html.innerText?.trim()) {
+    const size = Number.parseFloat(style.fontSize)
+    const large = size >= 24 || (size >= 18.66 && Number.parseInt(style.fontWeight, 10) >= 700)
+    if (contrastRatio < (large ? 3 : 4.5)) issues.push('Text contrast is below WCAG AA.')
+  }
   const aria = Object.fromEntries([...element.attributes]
     .filter(attribute => attribute.name.startsWith('aria-'))
     .slice(0, 30)
     .map(attribute => [attribute.name, attribute.value]))
-  return { role, name, keyboardReachable, aria, issues }
+  return { role, name, contrastRatio, keyboardReachable, aria, issues }
 }
 
 export function describeElement(element: Element): VisualElementContext {
@@ -157,7 +169,7 @@ export function describeElement(element: Element): VisualElementContext {
     const property = computed[index]
     if (property.startsWith('--')) cssVariables[property] = computed.getPropertyValue(property).trim()
   }
-  const fiber = reactFiberFor(element)
+  const fiber = getFiberForElement(element)
   const hierarchy = hierarchyFromFiber(fiber)
   return {
     id: identifier(),
@@ -165,6 +177,7 @@ export function describeElement(element: Element): VisualElementContext {
     domExcerpt: domExcerpt(element),
     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
     tagName: element.tagName.toLowerCase(),
+    ...stagewiseElementContext(element),
     componentName: hierarchy[0],
     componentHierarchy: hierarchy.length ? hierarchy : undefined,
     propsSummary: safeProps(fiber),
@@ -206,9 +219,10 @@ export function startVisualPicker(options: VisualPickerOptions): VisualPickerHan
   const overlay = document.createElement('div')
   overlay.setAttribute('data-claude-workbench-picker', '')
   Object.assign(overlay.style, {
-    position: 'fixed', pointerEvents: 'none', border: '1px solid #4f9f86',
-    background: 'rgba(79,159,134,.12)', zIndex: '2147483646', display: 'none',
-    boxSizing: 'border-box', transition: 'transform 45ms ease-out, width 45ms ease-out, height 45ms ease-out',
+    position: 'fixed', top: '0', left: '0', pointerEvents: 'none', border: '0',
+    outline: '2px dashed #60a5fa', outlineOffset: '-2px', background: 'rgba(59,130,246,.18)',
+    zIndex: '2147483646', display: 'none', boxSizing: 'border-box',
+    transition: 'transform 140ms cubic-bezier(.2,.8,.2,1), width 140ms cubic-bezier(.2,.8,.2,1), height 140ms cubic-bezier(.2,.8,.2,1)',
   })
   document.documentElement.appendChild(overlay)
   const selected: Element[] = []

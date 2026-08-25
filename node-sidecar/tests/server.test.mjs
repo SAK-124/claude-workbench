@@ -2907,6 +2907,22 @@ async function inProcess() {
     },
   }
   __setSdkOverrideForTests(fakeSdkParity)
+  const parityMcpDir = mkdtempSync(join(tmpdir(), 'workbench-browser-mcp-'))
+  const parityMcpPath = join(parityMcpDir, 'workbench-browser.mcp.json')
+  writeFileSync(parityMcpPath, JSON.stringify({
+    mcpServers: {
+      'workbench-browser': {
+        type: 'stdio',
+        command: 'npx.cmd',
+        args: [
+          '-y',
+          'chrome-devtools-mcp@1.7.0',
+          '--autoConnect',
+          '--blockedUrlPattern=http://tauri.localhost/*',
+        ],
+      },
+    },
+  }))
   try {
     // Use an Opus 4.7 auto-compact preset so we exercise the
     // sdkModelForClaudeSelection mapping (preset → base id) plus the
@@ -2919,6 +2935,7 @@ async function inProcess() {
         permissionMode: 'bypassPermissions',
         effort: 'xhigh',
         ultracode: true,
+        mcpConfigPath: parityMcpPath,
       } } })
     await dispatch({ jsonrpc: '2.0', id: 231, method: 'claude.sendMessage',
       params: { sessionId: 'parity-1', prompt: 'hello' } })
@@ -2926,8 +2943,18 @@ async function inProcess() {
     const opts = parityCaptured[0].options
     // claude_code preset (system prompt + tools) — without these the
     // session has no built-in tools.
-    assert.deepEqual(opts.systemPrompt, { type: 'preset', preset: 'claude_code' })
+    assert.equal(opts.systemPrompt.type, 'preset')
+    assert.equal(opts.systemPrompt.preset, 'claude_code')
+    assert.match(opts.systemPrompt.append, /visible, workspace-isolated browser/)
+    assert.match(opts.systemPrompt.append, /Never launch an operating-system browser/)
     assert.deepEqual(opts.tools, { type: 'preset', preset: 'claude_code' })
+    assert.equal(opts.mcpServers['workbench-browser'].command, 'npx.cmd')
+    assert.deepEqual(opts.mcpServers['workbench-browser'].args, [
+      '-y',
+      'chrome-devtools-mcp@1.7.0',
+      '--autoConnect',
+      '--blockedUrlPattern=http://tauri.localhost/*',
+    ])
     // Streaming + setting + agent UX flags.
     assert.equal(opts.includePartialMessages, true)
     assert.equal(opts.promptSuggestions, true)
@@ -2966,6 +2993,7 @@ async function inProcess() {
   } finally {
     __setSdkOverrideForTests(undefined)
     restoreParitySend()
+    rmSync(parityMcpDir, { recursive: true, force: true })
   }
 
   // Image attachment must produce a single SDKUserMessage with
@@ -3046,9 +3074,12 @@ async function inProcess() {
     // mid-stream via the captured callback ref.
     const sendPromise = dispatch({ jsonrpc: '2.0', id: 261, method: 'claude.sendMessage',
       params: { sessionId: 'perm-1', prompt: 'run a tool' } })
-    // Wait for the sendMessage handler to enter the for-await loop and
-    // canUseTool to be wired up.
-    await new Promise(r => setTimeout(r, 10))
+    // Wait for the sendMessage handler to finish its asynchronous setup and
+    // enter the for-await loop. MCP config loading adds a small filesystem
+    // read before canUseTool is wired, so avoid a fixed timing assumption.
+    for (let attempt = 0; attempt < 100 && !canUseToolFn; attempt += 1) {
+      await new Promise(r => setTimeout(r, 5))
+    }
     assert.ok(canUseToolFn, 'expected canUseTool to be set on queryOptions')
     // Drive a Bash request through canUseTool.
     const cuPromise = canUseToolFn('Bash', { command: 'ls' }, { toolUseID: 'tool-bash-1', suggestions: [], decisionReason: 'why?' })

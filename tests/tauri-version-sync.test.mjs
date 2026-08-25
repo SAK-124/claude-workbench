@@ -22,14 +22,14 @@ assert.equal(
 
 assert.equal(
   tauriConfig.identifier,
-  'org.tonyq.better-agent-terminal',
-  'Tauri bundle identifier must stay aligned with the original app bundle id',
+  'com.claudeworkbench.desktop',
+  'Tauri bundle identifier must use the Workbench application identity',
 )
 
 assert.equal(
   tauriConfig.mainBinaryName,
-  'BetterAgentTerminal',
-  'Tauri packaged GUI binary must overwrite the legacy Electron executable',
+  'ClaudeWorkbench',
+  'Tauri packaged GUI binary must use the Workbench product identity',
 )
 
 assert.ok(cargoPackageSection, 'Cargo.toml must contain a [package] section')

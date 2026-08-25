@@ -1,6 +1,5 @@
 import { host, parseWindowsBuildNumber, type TerminalViewportState } from '../host-api'
 import { useEffect, useRef, useState, memo, type CSSProperties } from 'react'
-import { useTranslation } from 'react-i18next'
 import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -45,6 +44,7 @@ interface TerminalPanelProps {
   // now both hydrate because local panels may be released by the LRU.
   remoteHydrate?: boolean
   onReadySize?: (size: { cols: number, rows: number }) => void
+  minimumSize?: { cols: number, rows: number }
 }
 
 interface ContextMenu {
@@ -75,6 +75,7 @@ export const TerminalPanel = memo(function TerminalPanel({
   agentPreset,
   ptyReady = true,
   onReadySize,
+  minimumSize,
 }: TerminalPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -85,11 +86,12 @@ export const TerminalPanel = memo(function TerminalPanel({
   const hasBeenFocusedRef = useRef(false)
   const isActiveRef = useRef(isActive)
   const doResizeRef = useRef<(() => void) | null>(null)
-  const supportsImagePaste = agentPreset === 'codex-cli' || isClaudeCliPreset(agentPreset)
+  const supportsImagePaste = isClaudeCliPreset(agentPreset)
   const isClaudeCliTerminal = isClaudeCliPreset(agentPreset)
   const ptyReadyRef = useRef(ptyReady)
   const ptyInputRef = useRef<PtyInputWriter | null>(null)
   const onReadySizeRef = useRef(onReadySize)
+  const minimumSizeRef = useRef(minimumSize)
   const viewportStateRef = useRef(viewportState)
   const lastInputTraceKeyRef = useRef<{
     at: number
@@ -97,8 +99,6 @@ export const TerminalPanel = memo(function TerminalPanel({
     isBackspace: boolean
   } | null>(null)
   const inputTraceSeqRef = useRef(0)
-  const { t } = useTranslation()
-
   // Keep isActiveRef in sync with isActive prop
   useEffect(() => {
     isActiveRef.current = isActive
@@ -114,6 +114,11 @@ export const TerminalPanel = memo(function TerminalPanel({
   useEffect(() => {
     onReadySizeRef.current = onReadySize
   }, [onReadySize])
+
+  useEffect(() => {
+    minimumSizeRef.current = minimumSize
+    if (ptyReady) doResizeRef.current?.()
+  }, [minimumSize, ptyReady])
 
   useEffect(() => {
     viewportStateRef.current = viewportState
@@ -632,7 +637,10 @@ export const TerminalPanel = memo(function TerminalPanel({
         return
       }
       fitAddon.fit()
-      const { cols, rows } = terminal
+      const fitted = { cols: terminal.cols, rows: terminal.rows }
+      const cols = Math.max(minimumSizeRef.current?.cols || 1, fitted.cols)
+      const rows = Math.max(minimumSizeRef.current?.rows || 1, fitted.rows)
+      if (cols !== fitted.cols || rows !== fitted.rows) terminal.resize(cols, rows)
       if (ptyReadyRef.current && (cols !== lastSentCols || rows !== lastSentRows)) {
         lastSentCols = cols
         lastSentRows = rows
@@ -660,37 +668,6 @@ export const TerminalPanel = memo(function TerminalPanel({
         }
         onReadySizeRef.current?.({ cols: terminal.cols, rows: terminal.rows })
       })
-    }
-
-    // Fix IME textarea position - force it to bottom left
-    const fixImePosition = () => {
-      const textarea = containerRef.current?.querySelector('.xterm-helper-textarea') as HTMLTextAreaElement
-      if (textarea) {
-        textarea.style.position = 'fixed'
-        textarea.style.bottom = '80px'
-        textarea.style.left = '220px'
-        textarea.style.top = 'auto'
-        textarea.style.width = '1px'
-        textarea.style.height = '20px'
-        textarea.style.opacity = '0'
-        textarea.style.zIndex = '10'
-      }
-    }
-
-    // Use MutationObserver to keep fixing position when xterm.js changes it
-    let mutationCount = 0
-    const observer = new MutationObserver(() => {
-      mutationCount++
-      if (mutationCount <= 20 || mutationCount % 100 === 0) {
-        dlog(`[render] MutationObserver #${mutationCount} terminal=${terminalId}`)
-      }
-      fixImePosition()
-    })
-
-    const textarea = containerRef.current?.querySelector('.xterm-helper-textarea')
-    if (textarea) {
-      observer.observe(textarea, { attributes: true, attributeFilter: ['style'] })
-      fixImePosition()
     }
 
     terminalRef.current = terminal
@@ -927,7 +904,8 @@ export const TerminalPanel = memo(function TerminalPanel({
       }
     })
 
-    // Handle resize — debounce with 500ms to avoid expensive xterm reflows during window drag
+    // Keep cursor and PTY geometry in sync while panes are dragged without
+    // fitting on every individual ResizeObserver notification.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null
     let resizeObserverCount = 0
     const resizeObserver = new ResizeObserver((entries) => {
@@ -947,7 +925,7 @@ export const TerminalPanel = memo(function TerminalPanel({
         terminal.refresh(0, terminal.rows - 1)
         const t2 = performance.now()
         dlog(`[render] doResize=${(t1-t0).toFixed(1)}ms refresh=${(t2-t1).toFixed(1)}ms terminal=${terminalId}`)
-      }, 200)
+      }, 100)
     })
     resizeObserver.observe(containerRef.current)
 
@@ -989,7 +967,6 @@ export const TerminalPanel = memo(function TerminalPanel({
       if (readySizeRaf !== null) cancelAnimationFrame(readySizeRaf)
       if (refreshRaf !== null) cancelAnimationFrame(refreshRaf)
       resizeObserver.disconnect()
-      observer.disconnect()
       if (xtermTextarea) {
         xtermTextarea.removeEventListener('compositionstart', onCompositionStart)
         xtermTextarea.removeEventListener('compositionend', onCompositionEnd)
@@ -1050,7 +1027,7 @@ export const TerminalPanel = memo(function TerminalPanel({
     <div className={`terminal-panel-shell ${isMobileLayout ? 'mobile-layout' : 'desktop-layout'}`}>
       <div className="terminal-viewport-bar">
         <span className={`terminal-viewport-badge ${isMobileLayout ? 'mobile' : 'desktop'}`}>
-          {isMobileLayout ? t('terminal.mobileLayout') : t('terminal.desktopLayout')}
+          {isMobileLayout ? 'Mobile layout' : 'Desktop layout'}
         </span>
         <button
           type="button"
@@ -1058,7 +1035,7 @@ export const TerminalPanel = memo(function TerminalPanel({
           onClick={handleViewportModeToggle}
           disabled={!ptyReady}
         >
-          {isMobileLayout ? t('terminal.useDesktopLayout') : t('terminal.useMobileLayout')}
+          {isMobileLayout ? 'Use desktop layout' : 'Use mobile layout'}
         </button>
       </div>
       <div className="terminal-panel-stage">

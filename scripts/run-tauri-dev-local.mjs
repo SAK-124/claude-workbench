@@ -225,8 +225,8 @@ function exitFromChild(code, signal) {
 
 function debugExecutablePath() {
   const names = process.platform === 'win32'
-    ? ['BetterAgentTerminal.exe', 'better-agent-terminal.exe']
-    : ['BetterAgentTerminal', 'better-agent-terminal']
+    ? ['ClaudeWorkbench.exe', 'BetterAgentTerminal.exe', 'better-agent-terminal.exe']
+    : ['ClaudeWorkbench', 'BetterAgentTerminal', 'better-agent-terminal']
   for (const name of names) {
     const candidate = join(repoRoot, 'src-tauri', 'target', 'debug', name)
     if (existsSync(candidate)) return candidate

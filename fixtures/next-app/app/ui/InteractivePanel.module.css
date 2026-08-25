@@ -1,0 +1,4 @@
+.panel { display: grid; gap: 12px; padding: 28px; border-radius: 18px; background: #14231e; color: #e9f3ef; }
+.panel strong { font-size: 4rem; }
+.panel button { min-height: 44px; border: 0; border-radius: 8px; background: #6bd2aa; color: #10221b; font-weight: 700; }
+.panel img { width: 1px; height: 1px; }

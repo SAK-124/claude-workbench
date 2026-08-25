@@ -1,40 +1,40 @@
 # Claude Workbench implementation status
 
-Updated: 2026-08-23
+Updated: 2026-08-24
 
-## Complete in the current foundation
+## Usable Windows MVP surface
 
-- BAT imported at a pinned commit with `upstream-bat` configured.
-- Workbench-first route with legacy BAT compatibility route.
-- Rebranded product surface, compact dark developer UI, one accent, three-zone shell, collapsed bottom panel, command palette, loading/empty/error states, and responsive layout behavior.
-- Monaco editor, tabs, language modes, image/PDF viewers, file tree, file search, hash-guarded save, and autosave option.
-- Git branch/status/diff review.
-- Project detection for React/Vite, Next, Astro, Nuxt, Angular, Svelte/SvelteKit, Vue, styling tools, tests, scripts, and monorepos.
-- Explicit owned preview process with command override, loopback URL guard, server output, viewport presets, reload, persistent per-workspace webview profile, and cleanup.
-- Installed-Claude-first Native mode with a real PTY and official permission UI.
-- Versioned shared protocol, native/structured bridge interface, visual packet/redaction, generic/React picker library, and read-only transcript normalization library.
-- End-to-end generic Design Mode selection through a short-lived `127.0.0.1` bridge with an ephemeral port, rotating memory-only token, exact-origin validation, payload and protocol limits, preview capability isolation, and deterministic teardown.
-- Composer context chips and exact visual-payload review.
-- External Git-aware pre-turn checkpoint, manual post-turn finalization, exact diff review, accept, hash-guarded undo, HEAD/index restoration, and conflict refusal.
-- Remote server auto-start disabled, strict renderer CSP, preview capability isolation, and updater artifact generation disabled.
+| Area | Implemented state |
+|---|---|
+| Desktop foundation | Tauri 2 app named Claude Workbench, bundled renderer, strict CSP, server-free debug/release build path, Windows x64 doctor/run/package script, current-user unsigned NSIS configuration, owned-process cleanup, crash-safe persisted state, and no BAT remote/mobile/updater execution surface. |
+| IDE | Four closable/resizable zones plus a Projects & chats task switcher; multiple project folders and multiple Claude chats per project; Monaco tabs and two-column split; autosave choice; syntax, folding, multi-cursor, find/replace, hover, diagnostics, formatting, minimap, Markdown/image/PDF viewers; workspace-contained create/rename/delete/save; fast file and text search; command palette. A project is usable without opening an editor file. |
+| Diagnostics | Monaco diagnostics plus bounded, no-download execution of workspace-installed TypeScript and ESLint surfaced in Problems. No package is fetched implicitly. |
+| Terminals | xterm.js tabs, two-terminal split, Unicode, configured shell, independent PTYs, scrollback restoration, resize, exit status, and shutdown cleanup. |
+| Git and safety | Status, exact two-character state, working and commit diffs, history, stage, unstage, tracked-file revert, Ask Claude, Git-aware pre/post-turn checkpoints, diff review, accept, hash-guarded undo, index/HEAD recovery, and conflict refusal. |
+| Claude | System/selected official binary discovery and probing; real PTY authentication and permissions; explicit PTY-ready/error/retry state; native resume; dark in-app model and effort menus backed by official `/model` and `/effort` commands; visible reorderable queue, immediate steer, and interrupt; staged application-data context through `--add-dir`; exact payload preview/token estimate; removable file/range/image/visual-element tags and inline sent-image previews. Structured Mode remains deliberately policy-disabled and falls back to Native Mode. |
+| Claude configuration | Readable project `CLAUDE.md`, settings, rules, skills, agents, commands, and MCP metadata. Editable project files open in Monaco in their official formats; global/managed data stays read-only; MCP secrets are redacted and unknown fields are preserved. |
+| Preview | Explicit command/working-directory/URL settings; project detection; bounded readiness health check; port-conflict attachment without process ownership; embedded WebView2/WKWebView; navigation, responsive widths, reload, DevTools, per-workspace profile, clear site data, owned-server cleanup, and a real detachable native Workbench Preview window with the complete Inspect surface and re-attach lifecycle. |
+| Design Mode | Authenticated loopback bridge; Stagewise-derived hover/selection/context; pointer-driven blue hover and persistent selected outlines; hot-reload/navigation reinjection heartbeat; a Cursor-inspired in-preview prompt; click, Shift-click, Escape, parent/child depth; React 18/19 fiber component hierarchy and source mapping; generic DOM fallback; bounded/redacted DOM, styles, CSS variables, pseudo elements, a11y, console, network, per-element/page screenshots, and multi-element packets. Prompts submitted beside the element appear in main chat with a compact name/snapshot attachment, including from the detached window. No project config change is required because the host injects the bundled adapter only into the isolated development preview. |
+| Verification | Before/after page and element evidence, 375/768/1024/1440 capture-all, dimensions/styles/tokens/a11y/console/network summary, side-by-side or overlay view, adjustable local pixel tolerance, and exact Git diff/checkpoint review. Extra Claude repair passes are never automatic. |
+| Observability | Read-only Claude JSONL session indexing, resume picker, normalized message/tool/file/context/compaction/subagent events, usage estimates, a bounded lazy activity view, and raw-source fallback references. Hidden reasoning is neither reconstructed nor claimed. |
+| Storage and worktrees | Transactional SQLite schema/migrations/backups for workspace metadata, session index, checkpoint manifests, worktree records, and project intelligence. Per-session worktrees live in application data, preserve a dirty main worktree, show full diffs, commit/merge with confirmation, persist recovery data, and retain worktrees until explicit permanent cleanup. |
 
-## Partially implemented
+## Acceptance evidence in this checkout
 
-- Generic Design Mode is wired without changing the project. Development-only React/Vite and Next configuration patching, enhanced source-map resolution, and reversible setup removal are not yet wired.
-- Claude structured bridge contract and observer parser exist, but company-approved stream-JSON/Agent SDK runtime integration and structured permission cards are disabled.
-- Generic terminal and Claude CLI sessions reuse BAT PTY/session infrastructure; graphical session history and session-scoped context files are not yet exposed in Workbench.
-- Git review is read-only in Workbench; stage/unstage/revert/merge editor actions remain in the roadmap.
-- Preview owns lifecycle and profile data, but native console/network/navigation event capture and screenshots remain pending.
+- TypeScript type-check, production renderer build, host-adapter coverage, sidecar suites, and the full 484-test Rust library suite pass (one environment-sensitive test is intentionally ignored).
+- Rust and Workbench-focused tests cover path containment, checkpoint safety, preview origin/token validation, SQLite table persistence, diagnostics parsing, transcript parsing, and real temporary Git worktree flows.
+- A production-bundle gate confirms that the Workbench entry contains no removed BAT remote/mobile, updater, managed-runtime, Codex account/control, legacy title, or localhost-5173 UI surface.
+- React/Vite and Next.js App Router fixtures build for production and a gate verifies that no Workbench picker code, bridge token names, or Workbench endpoints leak into their output.
+- A server-free macOS Tauri debug binary has been built and smoke-launched without a renderer server or panic.
+- Windows scripts and installer configuration have contract tests, but this macOS development machine cannot provide the final Windows WebView2/ConPTY/NSIS execution evidence. Run the Windows runbook on the target Intel/AMD x64 machine before calling the Windows pilot certified.
 
-## Not yet implemented
+## Deliberately gated or post-MVP
 
-- SQLite migration for all Workbench metadata and schema migration UI.
-- LSP process orchestration and Problems aggregation.
-- React/Next source-resolution fixture certification and reversible Design Mode project patches.
-- Before/after screenshots, responsive capture-all, accessibility engine, visual regression, design tokens, and network evidence.
-- Versioned real-Claude transcript golden fixtures, usage/context inspector, and subagent tree in the Workbench UI.
-- Workbench-managed per-session worktrees and merge/conflict/discard flows.
-- Vue/Nuxt/Svelte/SvelteKit/Angular enhanced adapters.
-- Windows native/WSL2 and macOS Intel/Apple Silicon desktop E2E, performance certification, unsigned installer artifacts, and clean-shutdown pilot acceptance on real repositories.
+- Company-approved Structured Claude stream-JSON/Agent SDK permission cards. Native PTY is the supported default.
+- WSL2 `WorkspaceBackend` parity. The current Windows target is a native Windows repository with Windows Git, Node, and Claude.
+- A full language-server process manager beyond Monaco's TypeScript worker and bounded workspace TypeScript/ESLint diagnostics.
+- Monaco's specialized three-pane merge editor for Git/worktree conflicts; current merge and undo paths stop and expose conflicts instead of overwriting.
+- Vue, Nuxt, Svelte, SvelteKit, Angular, and enhanced HTML fiber/framework adapters; these use the generic DOM/CSS/a11y path.
+- Native compositor-level screenshot capture for pages that block DOM rasterization, automated axe-core coverage beyond the included local checks, performance certification on the reference Windows machine, signing, public distribution, updates, telemetry, cloud sync, or paid services.
 
-These remaining items require dedicated milestone work; this file prevents the foundation from being mistaken for completion of the full roadmap.
+These limitations are visible product boundaries, not hidden placeholders.

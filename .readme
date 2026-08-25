@@ -1,0 +1,134 @@
+CLAUDE WORKBENCH V1 UX / WINDOWS FIX NOTES
+Updated: 2026-08-24
+
+PURPOSE
+Claude Workbench is a lightweight, local-first desktop interface over the official
+Claude Code CLI. The CLI remains the runtime; Workbench adds an app-style chat,
+project context, visual selection, preview controls, and recoverable workspace UI.
+
+USER JOBS ADDRESSED
+1. Start and see an unfamiliar project without knowing terminal commands.
+2. Point at a broken UI element and give Claude useful visual context immediately.
+3. Talk to Claude in a readable app conversation while retaining raw CLI access.
+4. Focus by hiding, reopening, and resizing panels without losing the session.
+5. Trust Auto save, preview overlays, and Windows launch behavior.
+6. Keep several project folders and several independent chats per project without
+   reopening folders or losing the underlying Claude sessions.
+
+FIXED ISSUES
+- Detached/misplaced terminal caret: removed JavaScript and CSS rules that forced
+  xterm's hidden textarea to a fixed visible screen position. xterm now owns IME,
+  input, and cursor geometry.
+- Preview above drawers/palettes: the native Tauri child WebView is hidden whenever
+  a payload drawer, command palette, worktree review, or config overlay is open,
+  then restored afterward. CSS z-index cannot solve native child-WebView layering.
+- Preview sizing/overflow: toolbar wraps, URL grows, viewport labels have tooltips,
+  the preview uses a flex layout, and advanced controls are behind More tools.
+- Beginner preview flow: Ask Claude to start preview inspects the current working
+  directory, chooses the package manager/command, keeps the server running, probes
+  common local ports, and connects the embedded preview. Non-Git folders no longer
+  block the action; the app warns that automatic undo is unavailable.
+- Chat experience: transcript events render as You/Claude cards and compact tool
+  activity. Chat and Terminal are explicit tabs. Harness-only task-notification XML
+  is removed from visible user messages.
+- Image input: screenshots can be pasted or selected, are resized before transport,
+  shown as removable thumbnails, saved through the host, and attached to the CLI.
+- Visual context: hovered/selected preview elements receive a clear blue outline.
+  Clicking an element opens a small Cursor-inspired composer beside it. Enter sends
+  that prompt to the main Claude chat with the element name, dimensions, source
+  evidence, and cropped snapshot. The composer keeps only compact attachment tags;
+  every file, range, image, or selected element can be removed, with the X disclosed
+  on hover/focus.
+- Claude controls: compact, fully dark Model and Effort menus invoke the official
+  CLI's /model and /effort commands. Plain-object Tauri failures are formatted as
+  useful text instead of `[object Object]`, and startup choices apply once ready.
+- Claude startup: the app distinguishes session preparation from a ready PTY. A
+  failed launch shows the actual safe error and Retry instead of waiting forever.
+- Multi-project/multi-chat navigation: Projects & chats opens and switches persistent
+  project folders, creates independent Claude chats per project, closes chats,
+  searches names, and restores the selected chat. Ctrl+N starts a chat. A project
+  with no editor tab is ready; opening a file is not a prerequisite.
+- Queue and interrupt: Enter sends normally or queues while a turn is active; queued
+  messages are visible, reorderable, removable, and run in order. Ctrl/Cmd+Enter
+  steers immediately and Stop sends Ctrl+C without discarding the session.
+- Detached preview: Pop out creates a dedicated native Claude Workbench Preview
+  window with responsive widths, navigation, reload, and Inspect mode. It does not
+  open localhost in the system browser. Re-attach returns it to the main panel.
+- Panels: Projects & chats, Explorer, Claude Chat, and bottom terminal/diagnostics can be hidden and
+  reopened from the title bar or command palette. Side and bottom panes are draggable;
+  double-clicking a divider resets its size. Visibility and sizes persist locally.
+- Auto save: the control now says On/Off and explains its behavior on hover. Every
+  dirty text document has its own 850 ms inactivity timer, including background tabs.
+- Hidden console: Windows debug and release GUI binaries use the Windows subsystem,
+  so launching Workbench no longer leaves an extra console window open.
+- Windows doctor: corrected single-result vswhere handling and vcvars64 invocation
+  for Program Files (x86), and made a Rust search test path-separator-safe.
+- Performance: removed a terminal DOM MutationObserver, reduced resize debounce to
+  100 ms, replaced a permanent 60 fps selection loop with a 140 ms interval, and
+  applied rendering containment to long chat messages.
+- Inspect reliability: pointer movement/entry drives the blue hover overlay, click
+  resolves the real target instead of stale hover state, and a low-frequency bridge
+  heartbeat re-injects Inspect after hot reloads or page navigation.
+- Chat attachments: pasted images and selected-element crops render inline on the
+  corresponding user message even with the reviewed context prefix used by the CLI.
+
+IMPORTANT FILES
+- renderer/src/workbench/WorkbenchApp.tsx
+- renderer/src/workbench/workbench.css
+- renderer/src/workbench/NativePreviewSurface.tsx
+- renderer/src/workbench/DetachedPreviewApp.tsx
+- renderer/src/components/ClaudeCliPanel.tsx
+- renderer/src/components/TerminalPanel.tsx
+- renderer/src/styles/panels.css
+- packages/visual-picker/src/bootstrap.ts
+- packages/claude-observer/src/index.ts
+- src-tauri/src/main.rs
+- src-tauri/src/commands/fs.rs
+- scripts/windows-workbench.ps1
+- tests/workbench-core.test.ts
+
+RECREATE / BUILD ON WINDOWS
+1. Install Node.js, Git, Rust MSVC, Visual Studio 2022 Build Tools with Desktop C++,
+   Microsoft Edge WebView2, and the official Claude Code CLI.
+2. Ensure C:\Users\<user>\.cargo\bin is on PATH for the current shell.
+3. From the repository:
+     corepack enable
+     corepack prepare pnpm@10.33.2 --activate
+     pnpm install --frozen-lockfile
+     pnpm windows:doctor
+     pnpm windows:run
+4. The executable is src-tauri\target\debug\ClaudeWorkbench.exe.
+
+CLICKABLE APP INSTALL
+- Release executable: %LOCALAPPDATA%\Programs\Claude Workbench\ClaudeWorkbench.exe
+- Desktop shortcut: %USERPROFILE%\Desktop\Claude Workbench.lnk
+- Start Menu shortcut: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Claude Workbench.lnk
+- Both shortcuts launch the GUI directly. No terminal or pnpm command is required.
+
+VERIFICATION COMPLETED
+- pnpm exec tsc --noEmit --pretty false
+- pnpm run compile
+- pnpm run test:workbench
+- pnpm run test:workbench-security
+- pnpm run test:host-api
+- pnpm run test:host-direct-calls
+- pnpm run test:host-claude-coverage
+- pnpm run test:sidecar
+- targeted corrected Rust test (passed)
+- pnpm run test:windows-workbench
+- native Tauri debug build
+- live Windows checks: app launch, no console window, Chat/Terminal tabs, corrected
+  caret visibility, Explorer close/reopen, persisted workspace layout.
+
+LOCAL SOURCE STATE
+- This v1 work remains intentionally uncommitted and unpushed at the user's request.
+- Do not infer that GitHub contains these changes. Review the dirty diff before any
+  future commit or publication.
+
+NOTES
+- The raw Terminal tab intentionally remains available for official CLI login,
+  permission prompts, slash commands, and troubleshooting.
+- Preview configuration and browser debugging are intentionally disclosed through
+  More tools; Start, navigation, URL, viewport, browser, and Inspect remain primary.
+- Automatic turn undo requires Git. Claude still works in non-Git folders, but the
+  composer explicitly reports that automatic undo is unavailable.

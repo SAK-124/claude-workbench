@@ -24,14 +24,14 @@
 // back off exponentially (up to 15 min). Machines with no Claude login (e.g.
 // remote-client-only boxes) stay quiet on a slow retry.
 
+use crate::event_hub::publish_runtime_event;
+use crate::host_context::HostContext;
+use crate::log_file::append_line;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use crate::event_hub::publish_runtime_event;
-use crate::host_context::HostContext;
-use crate::log_file::append_line;
 
 // Persisted diagnostics follow the project convention: append to
 // <app-data>/logs/debug.log (same file the renderer logger uses).

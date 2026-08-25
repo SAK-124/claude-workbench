@@ -1,15 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import ReactDOM from 'react-dom/client'
-import './i18n'
-import App from './App'
-import { LatencyStatsPanel } from './components/LatencyStatsPanel'
-import { getHostKind, host, installTauriShim } from './host-api'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { getHostKind, host } from './host-api'
 import { WorkbenchApp } from './workbench/WorkbenchApp'
+import { DetachedPreviewApp } from './workbench/DetachedPreviewApp'
 
-// Install a permissive Tauri host shim before React mounts. It is keyed off the
-// host adapter so unmigrated callsites do not crash render. Missing features
-// still log a "not yet implemented" warning the first time they are hit.
-installTauriShim()
 import './styles/base.css'
 import './styles/layout.css'
 import './styles/panels.css'
@@ -205,22 +200,21 @@ class RootErrorBoundary extends React.Component<
 }
 
 function DesktopRoot() {
-  const legacyRequested = new URLSearchParams(window.location.search).get('legacy') === '1'
-  const [route, setRoute] = useState<'loading' | 'workbench' | 'legacy'>(legacyRequested ? 'legacy' : 'loading')
-
-  useEffect(() => {
-    if (legacyRequested) return
-    let cancelled = false
-    void host.app.getWindowId()
-      .then((windowId: string | null) => {
-        if (!cancelled) setRoute(windowId === 'main' || !windowId ? 'workbench' : 'legacy')
-      })
-      .catch(() => { if (!cancelled) setRoute('workbench') })
-    return () => { cancelled = true }
-  }, [legacyRequested])
-
-  if (route === 'loading') return <div className="wb-loading-root">Loading Claude Workbench</div>
-  if (route === 'legacy') return <><App /><LatencyStatsPanel /></>
+  const params = new URLSearchParams(window.location.search)
+  let detachedWorkspaceId = params.get('mode') === 'detached-preview'
+    ? params.get('workspaceId') || ''
+    : ''
+  if (!detachedWorkspaceId && getHostKind() === 'tauri') {
+    const label = getCurrentWebviewWindow().label
+    if (label.startsWith('detached-preview-')) {
+      detachedWorkspaceId = label
+        .slice('detached-preview-'.length)
+        .split('--window-', 1)[0]
+    }
+  }
+  if (detachedWorkspaceId) {
+    return <DetachedPreviewApp workspaceId={detachedWorkspaceId} />
+  }
   return <WorkbenchApp />
 }
 
@@ -232,10 +226,6 @@ root.style.display = ''
 
 dlog(`[startup] before createRoot: +${Date.now() - t0}ms`)
 
-// LatencyStatsPanel sits beside <App /> rather than inside it: App returns early
-// in four different shapes (profile startup, detached window, missing workspace,
-// normal), and the Statistics menu item can fire while any of them is on screen.
-// It renders null until the menu event arrives, so it costs one listener.
 ReactDOM.createRoot(root).render(
   <RootErrorBoundary>
     <DesktopRoot />

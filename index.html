@@ -4,19 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline';" />
-    <title>Better Agent Terminal</title>
+    <title>Claude Workbench</title>
     <style>
       /* Inline critical CSS for instant skeleton render */
-      body { margin: 0; background: #1a1a1a; overflow: hidden; }
+      body { margin: 0; background: #111315; overflow: hidden; }
       #splash {
         position: fixed; inset: 0; z-index: 9999;
-        display: flex; height: 100vh; color: #888; font-family: system-ui;
+        display: flex; height: 100vh; color: #8d949b; font-family: Inter, ui-sans-serif, system-ui;
       }
       #splash-sidebar {
-        width: 220px; background: #111; border-right: 1px solid #333;
+        width: 252px; background: #0d0f11; border-right: 1px solid #262a2e;
         padding: 16px; box-sizing: border-box;
       }
-      #splash-sidebar h2 { color: #ccc; font-size: 14px; margin: 0 0 16px; }
+      #splash-sidebar h2 { color: #e4e7e9; font-size: 13px; letter-spacing: .04em; margin: 0 0 16px; }
       #splash-main { flex: 1; display: flex; align-items: center; justify-content: center; }
       #splash-main span { font-size: 13px; opacity: 0.5; }
     </style>
@@ -24,9 +24,9 @@
   <body>
     <div id="splash">
       <div id="splash-sidebar">
-        <h2>Better Terminal</h2>
+        <h2>CLAUDE WORKBENCH</h2>
       </div>
-      <div id="splash-main"><span>Loading...</span></div>
+      <div id="splash-main"><span>Opening workspace…</span></div>
     </div>
     <div id="root"></div>
     <script>window.__t0 = Date.now();</script>

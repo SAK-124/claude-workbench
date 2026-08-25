@@ -36,7 +36,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview};
 
 const REMOTE_PTY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -54,8 +54,14 @@ impl<E: std::fmt::Display> From<E> for CommandError {
 }
 
 #[cfg(feature = "desktop")]
-fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let Some(profile_id) = window_registry::profile_id_for_window(app, window.label()) else {
+fn owner_window_label(webview: &Webview) -> String {
+    webview.window().label().to_string()
+}
+
+#[cfg(feature = "desktop")]
+fn is_remote_profile_window(app: &AppHandle, webview: &Webview) -> bool {
+    let window_label = owner_window_label(webview);
+    let Some(profile_id) = window_registry::profile_id_for_window(app, &window_label) else {
         return false;
     };
     profile_cmd::profile_get(app.clone(), profile_id)
@@ -66,17 +72,18 @@ fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
 #[cfg(feature = "desktop")]
 fn remote_invoke_for_window(
     app: &AppHandle,
-    window: &WebviewWindow,
+    webview: &Webview,
     channel: &str,
     args: Vec<Value>,
 ) -> Option<Result<Value, CommandError>> {
-    if !is_remote_profile_window(app, window) {
+    if !is_remote_profile_window(app, webview) {
         return None;
     }
+    let window_label = owner_window_label(webview);
     let remote_client = app.state::<RustRemoteClientState>().inner().clone();
     Some(
         remote_client
-            .invoke(window.label(), channel, args, REMOTE_PTY_TIMEOUT)
+            .invoke(&window_label, channel, args, REMOTE_PTY_TIMEOUT)
             .map_err(CommandError::from),
     )
 }
@@ -84,14 +91,14 @@ fn remote_invoke_for_window(
 #[cfg(feature = "desktop")]
 fn remote_value_for_window<T>(
     app: &AppHandle,
-    window: &WebviewWindow,
+    webview: &Webview,
     channel: &str,
     args: Vec<Value>,
 ) -> Option<Result<T, CommandError>>
 where
     T: DeserializeOwned,
 {
-    remote_invoke_for_window(app, window, channel, args).map(|result| {
+    remote_invoke_for_window(app, webview, channel, args).map(|result| {
         result.and_then(|value| serde_json::from_value(value).map_err(CommandError::from))
     })
 }
@@ -99,11 +106,11 @@ where
 #[cfg(feature = "desktop")]
 fn remote_unit_for_window(
     app: &AppHandle,
-    window: &WebviewWindow,
+    webview: &Webview,
     channel: &str,
     args: Vec<Value>,
 ) -> Option<Result<(), CommandError>> {
-    remote_invoke_for_window(app, window, channel, args).map(|result| result.map(|_| ()))
+    remote_invoke_for_window(app, webview, channel, args).map(|result| result.map(|_| ()))
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1527,7 +1534,7 @@ pub(crate) fn start_pty_session(
 #[tauri::command]
 pub async fn pty_create(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     worker_buffer: State<'_, WorkerBufferState>,
     options: CreatePtyOptions,
@@ -1539,7 +1546,7 @@ pub async fn pty_create(
     }
     let handle = state.handle();
     let worker_buffer_handle = worker_buffer.handle();
-    let owner_window = Some(window.label().to_string());
+    let owner_window = Some(owner_window_label(&window));
     crate::async_rt::spawn_blocking(move || {
         start_pty_session(
             &crate::host_context::HostContext::from_app(app.clone()),
@@ -1559,7 +1566,7 @@ pub async fn pty_create(
 #[tauri::command]
 pub fn pty_write(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
     data: String,
@@ -1585,7 +1592,7 @@ pub fn pty_write(
             format!("route=local id={id} {}", describe_pty_input(&data)),
         );
     }
-    claim_pty_session(&state, &id, window.label())?;
+    claim_pty_session(&state, &id, &owner_window_label(&window))?;
     let result = write_pty_session(&state, &id, &data);
     if trace_input {
         match &result {
@@ -1648,7 +1655,7 @@ pub(crate) fn read_pty_output_buffer(state: &PtyState, id: &str) -> Result<Strin
 #[tauri::command]
 pub fn pty_read_buffer(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
 ) -> Result<String, CommandError> {
@@ -1658,7 +1665,7 @@ pub fn pty_read_buffer(
         return result;
     }
     state.with_session(&id, |session| {
-        session.owner_window = Some(window.label().to_string());
+        session.owner_window = Some(owner_window_label(&window));
         Ok(pty_output_buffer_text(session))
     })
 }
@@ -1667,7 +1674,7 @@ pub fn pty_read_buffer(
 #[tauri::command]
 pub fn pty_resize(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
     cols: u16,
@@ -1681,7 +1688,7 @@ pub fn pty_resize(
     ) {
         return result;
     }
-    claim_pty_session(&state, &id, window.label())?;
+    claim_pty_session(&state, &id, &owner_window_label(&window))?;
     resize_pty_session_from_desktop(
         &crate::host_context::HostContext::from_app(app.clone()),
         &state,
@@ -1848,7 +1855,7 @@ pub(crate) fn set_pty_viewport_size(
 #[tauri::command]
 pub fn pty_get_viewport_state(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
 ) -> Result<TerminalViewportState, CommandError> {
@@ -1860,7 +1867,7 @@ pub fn pty_get_viewport_state(
     ) {
         return result;
     }
-    claim_pty_session(&state, &id, window.label())?;
+    claim_pty_session(&state, &id, &owner_window_label(&window))?;
     get_pty_viewport_state(&state, &id)
 }
 
@@ -1868,7 +1875,7 @@ pub fn pty_get_viewport_state(
 #[tauri::command]
 pub fn pty_set_viewport_mode(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
     mode: TerminalViewportMode,
@@ -1886,7 +1893,7 @@ pub fn pty_set_viewport_mode(
     ) {
         return result;
     }
-    claim_pty_session(&state, &id, window.label())?;
+    claim_pty_session(&state, &id, &owner_window_label(&window))?;
     set_pty_viewport_mode(
         &crate::host_context::HostContext::from_app(app.clone()),
         &state,
@@ -1900,7 +1907,7 @@ pub fn pty_set_viewport_mode(
 #[tauri::command]
 pub fn pty_set_viewport_size(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
     cols: u16,
@@ -1920,7 +1927,7 @@ pub fn pty_set_viewport_size(
     ) {
         return result;
     }
-    claim_pty_session(&state, &id, window.label())?;
+    claim_pty_session(&state, &id, &owner_window_label(&window))?;
     set_pty_viewport_size(
         &crate::host_context::HostContext::from_app(app.clone()),
         &state,
@@ -1935,7 +1942,7 @@ pub fn pty_set_viewport_size(
 #[tauri::command]
 pub fn pty_kill(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
 ) -> Result<(), CommandError> {
@@ -1978,7 +1985,7 @@ pub(crate) fn kill_pty_session_with_exit(
 #[tauri::command]
 pub async fn pty_restart(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
     cwd: String,
@@ -2082,7 +2089,7 @@ pub(crate) fn get_pty_cwd(state: &PtyState, id: &str) -> Result<Option<String>, 
 #[tauri::command]
 pub fn pty_get_cwd(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, PtyState>,
     id: String,
 ) -> Result<Option<String>, CommandError> {
@@ -2604,7 +2611,10 @@ mod tests {
         out.push_str(&decoder.decode(b"\xE4"));
         out.push_str(&decoder.decode(b"\xB8\xAD"));
         assert_eq!(out, "中");
-        assert!(!out.contains('\u{FFFD}'), "unexpected replacement char in {out:?}");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "unexpected replacement char in {out:?}"
+        );
     }
 
     #[test]
@@ -2615,7 +2625,10 @@ mod tests {
         out.push_str(&decoder.decode(b"\xE4\xB8"));
         out.push_str(&decoder.decode(b"\xAD"));
         assert_eq!(out, "中");
-        assert!(!out.contains('\u{FFFD}'), "unexpected replacement char in {out:?}");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "unexpected replacement char in {out:?}"
+        );
     }
 
     #[test]
@@ -2626,7 +2639,10 @@ mod tests {
         out.push_str(&decoder.decode(b"\xF0\x9F"));
         out.push_str(&decoder.decode(b"\x98\x80"));
         assert_eq!(out, "😀");
-        assert!(!out.contains('\u{FFFD}'), "unexpected replacement char in {out:?}");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "unexpected replacement char in {out:?}"
+        );
     }
 
     #[test]
@@ -2636,7 +2652,10 @@ mod tests {
         out.push_str(&decoder.decode(b"abc\xE4"));
         out.push_str(&decoder.decode(b"\xB8\xAD def"));
         assert_eq!(out, "abc中 def");
-        assert!(!out.contains('\u{FFFD}'), "unexpected replacement char in {out:?}");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "unexpected replacement char in {out:?}"
+        );
     }
 
     #[test]
@@ -2646,7 +2665,10 @@ mod tests {
         let mut decoder = Utf8ChunkDecoder::new();
         let out = decoder.decode(b"ab\xFFcd");
         assert_eq!(out, "ab\u{FFFD}cd");
-        assert!(decoder.flush().is_none(), "invalid bytes must not linger in pending");
+        assert!(
+            decoder.flush().is_none(),
+            "invalid bytes must not linger in pending"
+        );
     }
 
     #[test]
@@ -2656,6 +2678,9 @@ mod tests {
         assert_eq!(out, "abc");
         let flushed = decoder.flush().expect("incomplete tail must be flushed");
         assert_eq!(flushed, "\u{FFFD}");
-        assert!(decoder.flush().is_none(), "pending must be empty after flush");
+        assert!(
+            decoder.flush().is_none(),
+            "pending must be empty after flush"
+        );
     }
 }

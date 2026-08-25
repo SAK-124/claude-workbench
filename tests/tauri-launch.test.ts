@@ -16,12 +16,17 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const exePath = resolve(
+const binaryDirectory = resolve(
   'src-tauri',
   'target',
   process.env.TAURI_PROFILE === 'debug' ? 'debug' : 'release',
-  process.platform === 'win32' ? 'better-agent-terminal.exe' : 'better-agent-terminal',
 )
+const binaryCandidates = process.platform === 'win32'
+  ? ['ClaudeWorkbench.exe', 'BetterAgentTerminal.exe', 'better-agent-terminal.exe']
+  : ['ClaudeWorkbench', 'BetterAgentTerminal', 'better-agent-terminal']
+const exePath = binaryCandidates
+  .map(name => resolve(binaryDirectory, name))
+  .find(existsSync) || resolve(binaryDirectory, binaryCandidates[0])
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 

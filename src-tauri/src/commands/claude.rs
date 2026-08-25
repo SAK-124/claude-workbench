@@ -43,7 +43,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -60,6 +60,7 @@ const PREVIEW_CHARS: usize = 120;
 const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
 const WORKTREE_DIFF_MAX_BYTES: usize = 10 * 1024 * 1024;
+const WORKBENCH_TRANSCRIPT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const CLAUDE_CLI_HOOK_SCRIPT: &str = r#"import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -141,8 +142,8 @@ async fn call_blocking(
 }
 
 #[cfg(feature = "desktop")]
-fn is_remote_profile_window(app: &HostContext, window: &WebviewWindow) -> bool {
-    let Some(profile_id) = window_registry::profile_id_for_window(app.app(), window.label()) else {
+fn is_remote_profile_label(app: &HostContext, window_label: &str) -> bool {
+    let Some(profile_id) = window_registry::profile_id_for_window(app.app(), window_label) else {
         return false;
     };
     profile_cmd::profile_get(app.app().clone(), profile_id)
@@ -151,19 +152,24 @@ fn is_remote_profile_window(app: &HostContext, window: &WebviewWindow) -> bool {
 }
 
 #[cfg(feature = "desktop")]
+fn is_remote_profile_webview(app: &HostContext, webview: &Webview) -> bool {
+    is_remote_profile_label(app, webview.window().label())
+}
+
+#[cfg(feature = "desktop")]
 async fn remote_invoke_for_window(
     app: &HostContext,
     _state: &SidecarState,
-    window: &WebviewWindow,
+    webview: &Webview,
     channel: &'static str,
     args: Vec<Value>,
     timeout: Duration,
 ) -> Option<Result<Value, BridgeError>> {
-    if !is_remote_profile_window(app, window) {
+    if !is_remote_profile_webview(app, webview) {
         return None;
     }
     let remote_client = app.state::<RustRemoteClientState>();
-    let window_label = window.label().to_string();
+    let window_label = webview.window().label().to_string();
     let remote_channel = remote_agent_channel(channel);
     let error_channel = remote_channel.clone();
     let result = crate::async_rt::spawn_blocking(move || {
@@ -645,6 +651,83 @@ pub async fn workbench_claude_binary_probe(app: AppHandle) -> WorkbenchClaudeRun
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchClaudeCapabilities {
+    mode: &'static str,
+    available: bool,
+    version: Option<String>,
+    executable_path: Option<String>,
+    structured_events: bool,
+    permissions: bool,
+    resume: bool,
+    interrupt: bool,
+    models: Vec<String>,
+    effort_levels: Vec<String>,
+    model_control: bool,
+    effort_control: bool,
+    add_directories: bool,
+    fast_mode: &'static str,
+    reason: String,
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn workbench_claude_capabilities_probe(app: AppHandle) -> WorkbenchClaudeCapabilities {
+    let context = HostContext::from_app(app);
+    let path = resolve_claude_cli_path(&context);
+    if path.is_empty() {
+        return WorkbenchClaudeCapabilities {
+            mode: "native",
+            available: false,
+            version: None,
+            executable_path: None,
+            structured_events: false,
+            permissions: false,
+            resume: false,
+            interrupt: false,
+            models: Vec::new(),
+            effort_levels: Vec::new(),
+            model_control: false,
+            effort_control: false,
+            add_directories: false,
+            fast_mode: "unknown",
+            reason: "No approved system-installed Claude Code binary was found".into(),
+        };
+    }
+    let help = run_claude_cli_native(&context, &["--help"], Duration::from_secs(5))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let structured = help.contains("stream-json") && help.contains("--output-format");
+    WorkbenchClaudeCapabilities {
+        mode: "native",
+        available: true,
+        version: claude_cli_version(Path::new(&path)),
+        executable_path: Some(path),
+        // Availability is reported, but Workbench remains Native Mode until
+        // company policy explicitly approves the structured adapter.
+        structured_events: false,
+        permissions: false,
+        resume: help.contains("--resume"),
+        interrupt: true,
+        models: Vec::new(),
+        effort_levels: Vec::new(),
+        model_control: help.contains("--model"),
+        effort_control: help.contains("--effort"),
+        add_directories: help.contains("--add-dir"),
+        fast_mode: if help.contains("--fast") {
+            "available"
+        } else {
+            "unknown"
+        },
+        reason: if structured {
+            "Installed runtime advertises stream-JSON; Structured Mode remains disabled until company approval".into()
+        } else {
+            "Native PTY Mode uses the installed runtime and its official permission UI".into()
+        },
+    }
+}
+
 fn build_claude_cli_command(cli_path: &str, args: &[&str]) -> Command {
     if cfg!(windows) {
         let ext = Path::new(cli_path)
@@ -803,11 +886,7 @@ pub(crate) const ACCOUNT_CHANGED_EVENT: &str = "claude:account-changed";
 /// re-broadcasts whitelisted topics to connected remote clients, and doing it
 /// by hand would double-send on the headless host, whose `emit` sink *is* the
 /// broadcast.
-pub(crate) fn broadcast_account_changed(
-    ctx: &HostContext,
-    agent: &str,
-    account_id: Option<&str>,
-) {
+pub(crate) fn broadcast_account_changed(ctx: &HostContext, agent: &str, account_id: Option<&str>) {
     publish_runtime_event(
         ctx,
         ACCOUNT_CHANGED_EVENT,
@@ -964,6 +1043,8 @@ pub(crate) struct ClaudeCliPrepareSessionResult {
     hook_script_path: String,
     cli_path: String,
     node_path: String,
+    context_dir: String,
+    mcp_config_path: String,
     source: String,
 }
 
@@ -1200,6 +1281,61 @@ fn claude_cli_settings_path(app: &HostContext, terminal_id: &str) -> Result<Path
         .join(format!("{}.json", safe_file_segment(terminal_id))))
 }
 
+fn resolve_npx_command() -> String {
+    let target = if cfg!(windows) { "npx.cmd" } else { "npx" };
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            let candidate = directory.join(target);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+    target.into()
+}
+
+fn write_workbench_browser_mcp_config(
+    app: &HostContext,
+    workspace_id: &str,
+    context_dir: &Path,
+) -> Result<PathBuf, BridgeError> {
+    // Child webviews in one Tauri window share its WebView2 environment on
+    // Windows. `--autoConnect` must therefore read DevToolsActivePort from the
+    // app-local EBWebView directory, not the requested child dataDirectory.
+    // The renderer keeps the browser child mounted so it appears beside the
+    // shell target. The blocklist makes Puppeteer silently detach from the
+    // application shell, so prompt compliance is not a security boundary.
+    let profile_dir = app.webview_user_data_dir().unwrap_or_else(|| {
+        app_data_dir(app)
+            .unwrap_or_else(|_| context_dir.to_path_buf())
+            .join("workbench")
+            .join("preview-profiles")
+            .join(safe_file_segment(workspace_id))
+    });
+    fs::create_dir_all(&profile_dir)?;
+    let config_path = context_dir.join("workbench-browser.mcp.json");
+    let config = json!({
+        "mcpServers": {
+            "workbench-browser": {
+                "type": "stdio",
+                "command": resolve_npx_command(),
+                "args": [
+                    "-y",
+                    "chrome-devtools-mcp@1.7.0",
+                    "--autoConnect",
+                    "--blockedUrlPattern=http://tauri.localhost/*",
+                    format!("--user-data-dir={}", profile_dir.to_string_lossy())
+                ]
+            }
+        }
+    });
+    write_if_changed(
+        &config_path,
+        &(serde_json::to_string_pretty(&config)? + "\n"),
+    )?;
+    Ok(config_path)
+}
+
 fn read_latest_claude_cli_event<F>(
     events_path: &Path,
     predicate: F,
@@ -1242,9 +1378,9 @@ fn claude_cli_event_transcript_exists(event: Option<&ClaudeCliSessionEvent>) -> 
 fn choose_claude_cli_session(
     events_path: &Path,
     terminal_id: &str,
-    workspace_id: &str,
-    cwd: &str,
-    agent_preset: &str,
+    _workspace_id: &str,
+    _cwd: &str,
+    _agent_preset: &str,
     current_session_id: Option<&str>,
 ) -> (String, String) {
     if let Some(event) =
@@ -1259,12 +1395,9 @@ fn choose_claude_cli_session(
         }
     }
 
-    if let Some(event) = read_latest_claude_cli_event(events_path, |event| {
-        event.workspace_id == workspace_id && event.agent_preset == agent_preset && event.cwd == cwd
-    }) {
-        return (event.session_id, "workspace-event".into());
-    }
-
+    // A missing per-terminal session is a deliberate new-chat request. Never
+    // borrow the latest session from another chat in the same workspace.
+    // Existing chats resume through terminal state (or their own hook event).
     (generate_uuid_v4(), "new".into())
 }
 
@@ -1356,6 +1489,14 @@ pub(crate) fn prepare_cli_session_native(
         }
         "session"
     };
+    let context_dir = app_data_dir(app)?
+        .join("workbench")
+        .join("session-context")
+        .join(&session_id);
+    fs::create_dir_all(&context_dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(&context_dir, fs::Permissions::from_mode(0o700))?;
+    let mcp_config_path = write_workbench_browser_mcp_config(app, &workspace_id, &context_dir)?;
     Ok(serde_json::to_value(ClaudeCliPrepareSessionResult {
         session_id,
         launch_mode: launch_mode.into(),
@@ -1364,6 +1505,8 @@ pub(crate) fn prepare_cli_session_native(
         hook_script_path: hook_script_path.to_string_lossy().to_string(),
         cli_path: resolve_claude_cli_path(app),
         node_path,
+        context_dir: context_dir.to_string_lossy().to_string(),
+        mcp_config_path: mcp_config_path.to_string_lossy().to_string(),
         source,
     })?)
 }
@@ -2623,12 +2766,12 @@ fn validate_local_session_cwd(options: Option<&Value>) -> Result<(), BridgeError
 #[cfg(feature = "desktop")]
 fn ensure_local_agent_session_access(
     app: &AppHandle,
-    window: &WebviewWindow,
+    webview: &Webview,
     session_id: &str,
 ) -> Result<(), BridgeError> {
     notification_cmd::ensure_agent_session_access(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        webview.window().label(),
         session_id,
     )
     .map_err(|message| BridgeError { message })
@@ -3493,7 +3636,7 @@ pub fn claude_ping(
 #[tauri::command]
 pub async fn claude_auth_status(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
 ) -> Result<Value, BridgeError> {
     if let Some(result) = remote_invoke_for_window(
@@ -3522,7 +3665,7 @@ pub async fn claude_auth_status(
 #[tauri::command]
 pub async fn claude_account_list(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
 ) -> Result<Value, BridgeError> {
     if let Some(result) = remote_invoke_for_window(
@@ -3546,7 +3689,7 @@ pub async fn claude_account_list(
 #[tauri::command]
 pub async fn claude_start_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     worktree_state: State<'_, worktree_cmd::WorktreeState>,
     codex_state: State<'_, CodexAppServerState>,
@@ -3574,7 +3717,7 @@ pub async fn claude_start_session(
     // below with the effective worktree metadata once preparation succeeds.
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -3584,7 +3727,7 @@ pub async fn claude_start_session(
             .await?;
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -3598,7 +3741,7 @@ pub async fn claude_start_session(
 #[tauri::command]
 pub async fn claude_send_message(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -3662,7 +3805,7 @@ pub async fn claude_send_message(
 #[tauri::command]
 pub async fn claude_stop_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -3694,7 +3837,7 @@ pub async fn claude_stop_session(
 #[tauri::command]
 pub async fn claude_abort_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -3728,7 +3871,7 @@ pub async fn claude_abort_session(
 #[tauri::command]
 pub async fn claude_interrupt_turn(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -3759,7 +3902,7 @@ pub async fn claude_interrupt_turn(
 #[tauri::command]
 pub async fn claude_stop_task(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -3816,7 +3959,7 @@ pub async fn claude_auth_logout(
 #[tauri::command]
 pub async fn claude_auth_login_start(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
 ) -> Result<Value, BridgeError> {
     if let Some(result) = remote_invoke_for_window(
@@ -3882,7 +4025,7 @@ async fn release_claude_login(ctx: &HostContext, state: &SidecarState, login_id:
 #[tauri::command]
 pub async fn claude_auth_login_submit_code(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     code: String,
     login_id: Option<String>,
@@ -3936,7 +4079,7 @@ pub async fn claude_auth_login_submit_code(
 #[tauri::command]
 pub async fn claude_auth_login_cancel(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     login_id: Option<String>,
 ) -> Result<Value, BridgeError> {
@@ -4013,7 +4156,7 @@ pub async fn claude_account_import_current(
 #[tauri::command]
 pub async fn claude_account_switch(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     account_id: String,
 ) -> Result<Value, BridgeError> {
@@ -4042,7 +4185,7 @@ pub async fn claude_account_switch(
 #[tauri::command]
 pub async fn claude_account_remove(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     account_id: String,
 ) -> Result<Value, BridgeError> {
@@ -4073,7 +4216,7 @@ pub async fn claude_account_remove(
 #[tauri::command]
 pub async fn claude_account_mark_warning_shown(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
 ) -> Result<Value, BridgeError> {
     if let Some(result) = remote_invoke_for_window(
@@ -4106,7 +4249,7 @@ pub async fn codex_account_info(
 #[tauri::command]
 pub async fn codex_account_list(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex: State<'_, CodexAppServerState>,
 ) -> Result<Value, BridgeError> {
@@ -4129,7 +4272,7 @@ pub async fn codex_account_list(
 #[tauri::command]
 pub async fn codex_account_switch(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex: State<'_, CodexAppServerState>,
     codex_home: String,
@@ -4236,7 +4379,7 @@ pub async fn codex_account_login_cancel(
 #[tauri::command]
 pub async fn codex_account_login_device_start(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex: State<'_, CodexAppServerState>,
 ) -> Result<Value, BridgeError> {
@@ -4267,7 +4410,7 @@ pub async fn codex_account_login_device_start(
 #[tauri::command]
 pub async fn codex_account_login_device_poll(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex: State<'_, CodexAppServerState>,
     login_id: Option<String>,
@@ -4303,7 +4446,7 @@ pub async fn codex_account_login_device_poll(
 #[tauri::command]
 pub async fn codex_account_login_device_cancel(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex: State<'_, CodexAppServerState>,
     login_id: Option<String>,
@@ -4333,57 +4476,30 @@ pub async fn codex_account_login_device_cancel(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn claude_get_cli_path(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, SidecarState>,
-) -> Result<Value, BridgeError> {
-    if let Some(result) = remote_invoke_for_window(
-        &HostContext::from_app(app.clone()),
-        &state,
-        &window,
-        "agent:get-cli-path",
-        vec![],
-        DEFAULT_TIMEOUT,
-    )
-    .await
-    {
-        return result;
-    }
+pub async fn claude_get_cli_path(app: AppHandle) -> Result<Value, BridgeError> {
     Ok(Value::String(resolve_claude_cli_path(
         &HostContext::from_app(app.clone()),
     )))
+}
+
+fn is_workbench_cli_preset(value: &str) -> bool {
+    matches!(value, "claude-cli" | "claude-cli-worktree")
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn claude_prepare_cli_session(
     app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, SidecarState>,
     terminal_id: String,
     workspace_id: String,
     cwd: String,
     agent_preset: String,
     current_session_id: Option<String>,
 ) -> Result<Value, BridgeError> {
-    if let Some(result) = remote_invoke_for_window(
-        &HostContext::from_app(app.clone()),
-        &state,
-        &window,
-        "agent:prepare-cli-session",
-        vec![
-            json!(terminal_id.clone()),
-            json!(workspace_id.clone()),
-            json!(cwd.clone()),
-            json!(agent_preset.clone()),
-            json!(current_session_id.clone()),
-        ],
-        DEFAULT_TIMEOUT,
-    )
-    .await
-    {
-        return result;
+    if !is_workbench_cli_preset(&agent_preset) {
+        return Err(BridgeError {
+            message: "Native Workbench accepts only Claude CLI terminal presets".into(),
+        });
     }
     prepare_cli_session_native(
         &HostContext::from_app(app.clone()),
@@ -4398,29 +4514,13 @@ pub async fn claude_prepare_cli_session(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn claude_list_sessions(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, SidecarState>,
     cwd: String,
     agent_kind: Option<String>,
 ) -> Result<Value, BridgeError> {
-    if let Some(result) = remote_invoke_for_window(
-        &HostContext::from_app(app.clone()),
-        &state,
-        &window,
-        "agent:list-sessions",
-        vec![json!(cwd.clone()), json!(agent_kind.clone())],
-        DEFAULT_TIMEOUT,
-    )
-    .await
-    {
-        return result;
-    }
-    if agent_kind.as_deref() == Some("codex") {
-        let sessions = active_codex_home(&HostContext::from_app(app.clone()))
-            .map(|codex_home| list_codex_sessions_in_root(&codex_home.join("sessions"), &cwd))
-            .unwrap_or_default();
-        return Ok(serde_json::to_value(sessions).unwrap_or_else(|_| json!([])));
+    if !matches!(agent_kind.as_deref(), None | Some("claude")) {
+        return Err(BridgeError {
+            message: "Claude Workbench indexes only Claude session files".into(),
+        });
     }
     Ok(
         serde_json::to_value(list_sessions_native(&cwd, agent_kind.as_deref()))
@@ -4430,9 +4530,106 @@ pub async fn claude_list_sessions(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
+pub async fn workbench_claude_session_read(
+    app: AppHandle,
+    window: Webview,
+    cwd: String,
+    session_id: String,
+) -> Result<String, String> {
+    let context = HostContext::from_app(app);
+    if is_remote_profile_webview(&context, &window) {
+        return Err("Session observation is not available for remote workspaces yet.".into());
+    }
+    if cwd.trim().is_empty()
+        || session_id.trim().is_empty()
+        || !session_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return Err("The Claude session identifier is invalid.".into());
+    }
+    let home =
+        home_dir().ok_or_else(|| "The user profile directory is unavailable.".to_string())?;
+    let projects = home.join(".claude").join("projects");
+    for project_dir in claude_project_dir_candidates(&projects, &cwd) {
+        let Ok(canonical_project) = project_dir.canonicalize() else {
+            continue;
+        };
+        let candidate = project_dir.join(format!("{session_id}.jsonl"));
+        let Ok(canonical_file) = candidate.canonicalize() else {
+            continue;
+        };
+        if !canonical_file.starts_with(&canonical_project) || !canonical_file.is_file() {
+            continue;
+        }
+        let metadata = fs::metadata(&canonical_file).map_err(|error| error.to_string())?;
+        if metadata.len() > WORKBENCH_TRANSCRIPT_MAX_BYTES {
+            return Err("This session is larger than the 10 MB observer limit.".into());
+        }
+        return fs::read_to_string(&canonical_file)
+            .map_err(|error| format!("Unable to read the Claude session: {error}"));
+    }
+    Err("Claude's session file could not be found for this workspace.".into())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn workbench_claude_context_stage(
+    app: AppHandle,
+    session_id: String,
+    payload: String,
+) -> Result<Value, BridgeError> {
+    if !is_safe_cli_session_id(&session_id) {
+        return Err(BridgeError {
+            message: "The Claude session identifier is invalid.".into(),
+        });
+    }
+    if payload.len() > 1_500_000 {
+        return Err(BridgeError {
+            message: "The staged context exceeds the 1.5 MB safety limit.".into(),
+        });
+    }
+    let directory = app_data_dir(&HostContext::from_app(app))?
+        .join("workbench")
+        .join("session-context")
+        .join(&session_id);
+    fs::create_dir_all(&directory)?;
+    #[cfg(unix)]
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    let file_name = format!(
+        "context-{}-{}.json",
+        system_time_millis(SystemTime::now()),
+        generate_uuid_v4()
+    );
+    let path = directory.join(file_name);
+    fs::write(&path, payload.as_bytes())?;
+    Ok(json!({ "path": path.to_string_lossy(), "directory": directory.to_string_lossy() }))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn workbench_claude_context_cleanup(
+    app: AppHandle,
+    session_id: String,
+) -> Result<bool, BridgeError> {
+    if !is_safe_cli_session_id(&session_id) {
+        return Ok(false);
+    }
+    let directory = app_data_dir(&HostContext::from_app(app))?
+        .join("workbench")
+        .join("session-context")
+        .join(&session_id);
+    if directory.is_dir() {
+        fs::remove_dir_all(directory)?;
+    }
+    Ok(true)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
 pub async fn claude_get_supported_models(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4457,7 +4654,7 @@ pub async fn claude_get_supported_models(
 #[tauri::command]
 pub async fn claude_get_supported_efforts(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4482,7 +4679,7 @@ pub async fn claude_get_supported_efforts(
 #[tauri::command]
 pub async fn claude_get_supported_codex_sandbox_modes(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4508,7 +4705,7 @@ pub async fn claude_get_supported_codex_sandbox_modes(
 #[tauri::command]
 pub async fn claude_get_supported_codex_approval_policies(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4534,7 +4731,7 @@ pub async fn claude_get_supported_codex_approval_policies(
 #[tauri::command]
 pub async fn claude_get_supported_commands(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4561,7 +4758,7 @@ pub async fn claude_get_supported_commands(
 #[tauri::command]
 pub async fn claude_get_supported_agents(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4588,7 +4785,7 @@ pub async fn claude_get_supported_agents(
 #[tauri::command]
 pub async fn claude_get_account_info(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4615,7 +4812,7 @@ pub async fn claude_get_account_info(
 #[tauri::command]
 pub async fn claude_get_session_state(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4643,7 +4840,7 @@ pub async fn claude_get_session_state(
 #[tauri::command]
 pub async fn claude_get_session_meta(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4671,7 +4868,7 @@ pub async fn claude_get_session_meta(
 #[tauri::command]
 pub async fn claude_get_context_usage(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4698,7 +4895,7 @@ pub async fn claude_get_context_usage(
 #[tauri::command]
 pub async fn claude_get_worktree_status(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     session_id: String,
 ) -> Result<Value, BridgeError> {
@@ -4743,7 +4940,7 @@ pub async fn claude_get_worktree_status(
 #[tauri::command]
 pub async fn claude_scan_skills(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     cwd: String,
 ) -> Result<Value, BridgeError> {
@@ -4767,7 +4964,7 @@ pub async fn claude_scan_skills(
 #[tauri::command]
 pub async fn claude_cleanup_worktree(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     session_id: String,
     delete_branch: bool,
@@ -4852,7 +5049,7 @@ pub async fn claude_cleanup_worktree(
 #[tauri::command]
 pub async fn claude_set_auto_continue(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4880,7 +5077,7 @@ pub async fn claude_set_auto_continue(
 #[tauri::command]
 pub async fn claude_get_auto_continue(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4907,7 +5104,7 @@ pub async fn claude_get_auto_continue(
 #[tauri::command]
 pub async fn claude_set_permission_mode(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4935,7 +5132,7 @@ pub async fn claude_set_permission_mode(
 #[tauri::command]
 pub async fn claude_set_codex_sandbox_mode(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4963,7 +5160,7 @@ pub async fn claude_set_codex_sandbox_mode(
 #[tauri::command]
 pub async fn claude_set_codex_approval_policy(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -4991,7 +5188,7 @@ pub async fn claude_set_codex_approval_policy(
 #[tauri::command]
 pub async fn claude_set_model(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5046,7 +5243,7 @@ pub async fn claude_set_model(
 #[tauri::command]
 pub async fn claude_set_effort(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5095,7 +5292,7 @@ pub async fn claude_set_effort(
 #[tauri::command]
 pub async fn claude_reset_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5122,7 +5319,7 @@ pub async fn claude_reset_session(
 #[tauri::command]
 pub async fn claude_fork_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5149,7 +5346,7 @@ pub async fn claude_fork_session(
 #[tauri::command]
 pub async fn claude_archive_messages(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     session_id: String,
     messages: Value,
@@ -5178,7 +5375,7 @@ pub async fn claude_archive_messages(
 #[tauri::command]
 pub async fn claude_load_archived(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     session_id: String,
     offset: u32,
@@ -5210,7 +5407,7 @@ pub async fn claude_load_archived(
 #[tauri::command]
 pub async fn claude_clear_archive(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     session_id: String,
 ) -> Result<Value, BridgeError> {
@@ -5235,7 +5432,7 @@ pub async fn claude_clear_archive(
 #[tauri::command]
 pub async fn claude_rest_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5278,7 +5475,7 @@ pub async fn claude_rest_session(
 #[tauri::command]
 pub async fn claude_wake_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5320,7 +5517,7 @@ pub async fn claude_wake_session(
 #[tauri::command]
 pub async fn claude_is_resting(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5360,7 +5557,7 @@ pub async fn claude_is_resting(
 #[tauri::command]
 pub async fn claude_fetch_subagent_messages(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5388,7 +5585,7 @@ pub async fn claude_fetch_subagent_messages(
 #[tauri::command]
 pub async fn claude_rewind_to_prompt(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5416,7 +5613,7 @@ pub async fn claude_rewind_to_prompt(
 #[tauri::command]
 pub async fn claude_resume_session(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     worktree_state: State<'_, worktree_cmd::WorktreeState>,
     codex_state: State<'_, CodexAppServerState>,
@@ -5456,7 +5653,7 @@ pub async fn claude_resume_session(
     validate_local_session_cwd(options.as_ref())?;
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -5466,7 +5663,7 @@ pub async fn claude_resume_session(
             .await?;
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -5484,7 +5681,7 @@ pub async fn claude_resume_session(
 #[tauri::command]
 pub async fn claude_client_resume(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     worktree_state: State<'_, worktree_cmd::WorktreeState>,
     codex_state: State<'_, CodexAppServerState>,
@@ -5524,7 +5721,7 @@ pub async fn claude_client_resume(
     validate_local_session_cwd(options.as_ref())?;
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -5534,7 +5731,7 @@ pub async fn claude_client_resume(
             .await?;
     notification_cmd::register_agent_session_from_options(
         &HostContext::from_app(app.clone()),
-        window.label(),
+        window.window().label(),
         &session_id,
         options.as_ref(),
     )
@@ -5548,7 +5745,7 @@ pub async fn claude_client_resume(
 #[tauri::command]
 pub async fn claude_resolve_permission(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5581,7 +5778,7 @@ pub async fn claude_resolve_permission(
 #[tauri::command]
 pub async fn claude_resolve_ask_user(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     codex_state: State<'_, CodexAppServerState>,
     session_id: String,
@@ -5614,7 +5811,7 @@ pub async fn claude_resolve_ask_user(
 #[tauri::command]
 pub async fn claude_check_mcp_json_status(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     cwd: String,
 ) -> Result<Value, BridgeError> {
@@ -5637,7 +5834,7 @@ pub async fn claude_check_mcp_json_status(
 #[tauri::command]
 pub async fn claude_enable_all_project_mcp(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     state: State<'_, SidecarState>,
     cwd: String,
 ) -> Result<Value, BridgeError> {
@@ -6154,7 +6351,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_cli_session_selection_uses_state_then_workspace_then_new() {
+    fn claude_cli_session_selection_uses_state_then_new_without_cross_chat_fallback() {
         let base = temp_data_dir("claude-cli-fallbacks");
         fs::create_dir_all(&base).unwrap();
         let events_path = base.join("session-events.jsonl");
@@ -6175,10 +6372,11 @@ mod tests {
         assert_eq!(state_session, "state-session");
         assert_eq!(state_source, "terminal-state");
 
-        let (workspace_session, workspace_source) =
+        let (new_workspace_session, new_workspace_source) =
             choose_claude_cli_session(&events_path, "term-1", "ws", "C:/repo", "claude-cli", None);
-        assert_eq!(workspace_session, "workspace-session");
-        assert_eq!(workspace_source, "workspace-event");
+        assert!(is_uuid_like(&new_workspace_session));
+        assert_ne!(new_workspace_session, "workspace-session");
+        assert_eq!(new_workspace_source, "new");
 
         let (new_session, new_source) =
             choose_claude_cli_session(&events_path, "term-1", "ws", "C:/other", "claude-cli", None);
@@ -6570,5 +6768,13 @@ mod tests {
         assert_eq!(clear_archive_in_dir(&data_dir, ""), false);
 
         fs::remove_dir_all(data_dir).ok();
+    }
+
+    #[test]
+    fn workbench_cli_presets_exclude_inherited_providers() {
+        assert!(is_workbench_cli_preset("claude-cli"));
+        assert!(is_workbench_cli_preset("claude-cli-worktree"));
+        assert!(!is_workbench_cli_preset("codex-cli"));
+        assert!(!is_workbench_cli_preset("claude-code"));
     }
 }

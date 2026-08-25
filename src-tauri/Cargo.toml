@@ -1,8 +1,8 @@
 [package]
 name = "better-agent-terminal"
 version = "0.1.0"
-description = "Better Agent Terminal — Tauri shell"
-authors = ["TonyQ CO., LTD."]
+description = "Claude Workbench — local-first Tauri desktop IDE"
+authors = ["Claude Workbench contributors", "TonyQ CO., LTD."]
 edition = "2021"
 default-run = "better-agent-terminal"
 
@@ -14,22 +14,12 @@ default-run = "better-agent-terminal"
 name = "better_agent_terminal_lib"
 crate-type = ["rlib"]
 
-# The desktop shell (GUI). It also handles `--bat-server` mode when launched
-# with the flag, but it links the full Tauri/Wry stack, so it cannot build
-# without `desktop` — `required-features` excludes it from `--no-default-features`
-# headless builds (otherwise `main.rs`'s `run()` would fail to compile there).
+# Claude Workbench ships only the desktop shell. The inherited BAT headless and
+# remote-server binaries are intentionally not declared as build targets.
 [[bin]]
 name = "better-agent-terminal"
 path = "src/main.rs"
 required-features = ["desktop"]
-
-# Dedicated headless RemoteServer entry. Built GUI-free with
-# `--no-default-features --features headless` (links no tauri/wry/webkit) for
-# enterprise Linux hosts (issue #117). It also builds under `desktop`, so the
-# desktop bundle keeps shipping a `bat-server` alongside the GUI binary.
-[[bin]]
-name = "bat-server"
-path = "src/bin/bat-server.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -43,14 +33,13 @@ serde_json = "1"
 # headless Linux hosts (issue #117). The headless build is being stood up
 # incrementally; until it lands, every supported build keeps `desktop` on.
 [dependencies]
-tauri = { version = "2", features = ["unstable"], optional = true }
+tauri = { version = "2", features = ["unstable", "devtools"], optional = true }
 # Direct tokio dep backs the headless async runtime (crate::async_rt); on desktop
 # the shim re-exports tauri's bundled runtime, so this is only load-bearing headless.
 tokio = { version = "1", features = ["rt-multi-thread", "rt", "sync", "time", "io-util", "process", "net"] }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
-tauri-plugin-updater = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
@@ -76,11 +65,14 @@ tungstenite = "0.29.0"
 rcgen = "0.14.8"
 rand = "0.10.1"
 sha2 = "0.10"
+rusqlite = { version = "0.38", features = ["bundled"] }
 rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1.14.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }
+webview2-com = "0.38.2"
+windows = { version = "0.61", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 # portable-pty exposes anyhow::Result in its public mockable traits. Keep this
@@ -106,7 +98,6 @@ desktop = [
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-dialog",
     "dep:tauri-plugin-clipboard-manager",
-    "dep:tauri-plugin-updater",
 ]
 headless = []
 

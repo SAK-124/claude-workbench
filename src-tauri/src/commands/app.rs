@@ -278,6 +278,7 @@ fn build_window_now(app: &AppHandle, window_id: &str) -> Result<(), String> {
         );
         error
     })?;
+    crate::apply_workbench_window_icon(&window);
     log_tauri(
         &HostContext::from_app(app.clone()),
         &format!("[window] created label={window_id}"),
@@ -502,6 +503,135 @@ pub fn app_new_window(app: AppHandle, window: WebviewWindow) -> String {
         return id;
     }
     app_new_window_for_profile(&app, &current.profile_id)
+}
+
+#[cfg(feature = "desktop")]
+fn detached_preview_label(workspace_id: &str) -> Result<String, String> {
+    let safe = workspace_id
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .collect::<String>();
+    if safe.is_empty() || safe != workspace_id {
+        return Err("Invalid workspace id for detached preview".to_string());
+    }
+    Ok(format!("detached-preview-{safe}"))
+}
+
+/// Opens the complete Workbench preview/design surface in its own native app
+/// window. Configuration is written by the renderer to same-origin
+/// localStorage before this command runs; only the non-secret workspace id is
+/// carried in the app URL.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn app_open_detached_preview(app: AppHandle, workspace_id: String) -> Result<String, String> {
+    let label_prefix = detached_preview_label(&workspace_id)?;
+    // WebView2/Tauri can retain a destroyed dynamic window label briefly. A
+    // fresh instance label makes close -> pop out again deterministic while
+    // the renderer still recovers the stable workspace id from the prefix.
+    let instance_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let label = format!("{label_prefix}--window-{instance_id}");
+
+    // WebView2 window controllers must be created from the Windows UI thread.
+    // Building directly in an async command can produce a visible native
+    // window whose WebView never leaves about:blank.
+    let build_app = app.clone();
+    let build_label = label.clone();
+    let build_workspace_id = workspace_id.clone();
+    log_tauri(
+        &HostContext::from_app(app.clone()),
+        &format!("[window] detached-preview-queue label={label}"),
+    );
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let schedule_app = build_app.clone();
+        let schedule_label = build_label.clone();
+        if let Err(error) = build_app.run_on_main_thread(move || {
+            if let Some(window) = schedule_app.get_webview_window(&schedule_label) {
+                raise_window(&window);
+                return;
+            }
+            let nav_app = schedule_app.clone();
+            let nav_label = schedule_label.clone();
+            let load_label = schedule_label.clone();
+            let window = match WebviewWindowBuilder::new(
+                &schedule_app,
+                &schedule_label,
+                renderer_url("index.html"),
+            )
+            .title("Claude Workbench Preview")
+            .min_inner_size(520.0, 420.0)
+            .inner_size(1100.0, 760.0)
+            .on_navigation(move |url| {
+                log_tauri(
+                    &HostContext::from_app(nav_app.clone()),
+                    &format!("[window] navigation label={nav_label} url={url}"),
+                );
+                true
+            })
+            .on_page_load(move |window, payload| {
+                log_tauri(
+                    &HostContext::from_app(window.app_handle().clone()),
+                    &format!(
+                        "[window] page-load label={load_label} event={:?} url={}",
+                        payload.event(),
+                        payload.url()
+                    ),
+                );
+            })
+            .build()
+            {
+                Ok(window) => window,
+                Err(error) => {
+                    log_tauri(
+                        &HostContext::from_app(schedule_app.clone()),
+                        &format!(
+                            "[window] detached-preview-build-failed label={schedule_label} error={error}"
+                        ),
+                    );
+                    return;
+                }
+            };
+            let close_app = schedule_app.clone();
+            let close_workspace_id = build_workspace_id.clone();
+            window.on_window_event(move |event| {
+                if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                    let _ = close_app.emit(
+                        "workbench:detached-preview-closed",
+                        serde_json::json!({ "workspaceId": close_workspace_id }),
+                    );
+                }
+            });
+            raise_window(&window);
+            log_tauri(
+                &HostContext::from_app(schedule_app.clone()),
+                &format!("[window] detached-preview-created label={schedule_label}"),
+            );
+        }) {
+            log_tauri(
+                &HostContext::from_app(build_app.clone()),
+                &format!("[window] detached-preview-schedule-failed label={build_label} error={error}"),
+            );
+        }
+    });
+    Ok(label)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn app_close_detached_preview(app: AppHandle, workspace_id: String) -> Result<bool, String> {
+    let label = detached_preview_label(&workspace_id)?;
+    // Dynamically created WebviewWindow controllers are not consistently
+    // returned by get_webview_window on WebView2. Ask the trusted detached
+    // renderer to close its own native window; it validates the workspace id.
+    app.emit(
+        "workbench:detached-preview-close-requested",
+        serde_json::json!({ "workspaceId": workspace_id, "label": label }),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(feature = "desktop")]
@@ -876,6 +1006,16 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn detached_preview_labels_match_capability_pattern() {
+        assert_eq!(
+            detached_preview_label("workspace-123").as_deref(),
+            Ok("detached-preview-workspace-123")
+        );
+        assert!(detached_preview_label("bad/workspace").is_err());
+    }
+
     #[test]
     fn tauri_log_line_has_tauri_prefix() {
         let line = tauri_log_line("hello");
@@ -903,7 +1043,10 @@ mod tests {
             // A manifest-shimmed API (GetVersionExW style) reports builds like
             // 9200/9600; any real Windows 10+ machine is >= 10240 (Win10 RTM).
             let build: u32 = parts[2].parse().expect("numeric build segment");
-            assert!(build >= 10240, "expected Windows build >= 10240, got {build}");
+            assert!(
+                build >= 10240,
+                "expected Windows build >= 10240, got {build}"
+            );
         }
         #[cfg(not(target_os = "windows"))]
         {

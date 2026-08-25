@@ -28,11 +28,11 @@ use crate::subprocess::hide_console_window;
 use crate::window_registry;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 #[cfg(feature = "desktop")]
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Webview};
 
 // Hard upper bound for log/status/diff output. Mirrors the Electron
 // maxBuffer (5 MiB) so a runaway repo can't OOM the renderer.
@@ -54,8 +54,14 @@ pub struct GitFileEntry {
 }
 
 #[cfg(feature = "desktop")]
-fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let Some(profile_id) = window_registry::profile_id_for_window(app, window.label()) else {
+fn owner_window_label(webview: &Webview) -> String {
+    webview.window().label().to_string()
+}
+
+#[cfg(feature = "desktop")]
+fn is_remote_profile_window(app: &AppHandle, webview: &Webview) -> bool {
+    let window_label = owner_window_label(webview);
+    let Some(profile_id) = window_registry::profile_id_for_window(app, &window_label) else {
         return false;
     };
     profile_cmd::profile_get(app.clone(), profile_id)
@@ -66,7 +72,7 @@ fn is_remote_profile_window(app: &AppHandle, window: &WebviewWindow) -> bool {
 #[cfg(feature = "desktop")]
 async fn remote_invoke_for_window(
     app: &AppHandle,
-    window: &WebviewWindow,
+    window: &Webview,
     channel: &'static str,
     args: Vec<Value>,
 ) -> Option<Result<Value, String>> {
@@ -74,7 +80,7 @@ async fn remote_invoke_for_window(
         return None;
     }
     let remote_client = app.state::<RustRemoteClientState>().inner().clone();
-    let window_label = window.label().to_string();
+    let window_label = owner_window_label(window);
     let result = crate::async_rt::spawn_blocking(move || {
         remote_client.invoke(&window_label, channel, args, REMOTE_GIT_TIMEOUT)
     })
@@ -139,6 +145,70 @@ fn run_git(cwd: &str, args: &[&str], timeout: Duration) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn run_git_mutation(cwd: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+    if cwd.trim().is_empty() || !Path::new(cwd).is_dir() {
+        return Err("The workspace folder is unavailable.".into());
+    }
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("Unable to launch Git: {err}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Git did not finish within 15 seconds.".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(err) => return Err(format!("Unable to read Git status: {err}")),
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("Unable to collect Git output: {err}"))?;
+    if output.stdout.len().saturating_add(output.stderr.len()) > MAX_OUTPUT_BYTES {
+        return Err("Git returned more output than Workbench can safely display.".into());
+    }
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(if error.is_empty() {
+        format!("Git exited with status {}.", output.status)
+    } else {
+        error
+    })
+}
+
+fn validate_repo_relative_path(file_path: &str) -> Result<String, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Choose a repository file first.".into());
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Git actions only accept paths contained by the repository.".into());
+    }
+    Ok(trimmed.to_string())
 }
 
 async fn run_git_blocking(cwd: String, args: Vec<String>, timeout: Duration) -> Option<String> {
@@ -244,7 +314,10 @@ pub fn parse_status(raw: &str) -> Vec<GitFileEntry> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let status_end = line.len().min(2);
-            let status = line[..status_end].trim().to_string();
+            // Keep the porcelain X/Y columns intact. The renderer uses them to
+            // distinguish staged (X) from unstaged (Y) changes while trimming
+            // only the small visual badge.
+            let status = line[..status_end].to_string();
             let file = if line.len() > 3 {
                 line[3..].to_string()
             } else {
@@ -300,7 +373,7 @@ pub fn clamp_log_count(count: Option<i64>) -> u32 {
 #[tauri::command]
 pub async fn git_get_github_url(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     folder_path: String,
 ) -> Option<String> {
     if let Some(result) = remote_invoke_for_window(
@@ -331,7 +404,7 @@ pub(crate) async fn git_get_github_url_native(folder_path: String) -> Option<Str
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn git_get_branch(app: AppHandle, window: WebviewWindow, cwd: String) -> Option<String> {
+pub async fn git_get_branch(app: AppHandle, window: Webview, cwd: String) -> Option<String> {
     if let Some(result) =
         remote_invoke_for_window(&app, &window, "git:branch", vec![json!(cwd.clone())]).await
     {
@@ -362,7 +435,7 @@ pub(crate) async fn git_get_branch_native(cwd: String) -> Option<String> {
 #[tauri::command]
 pub async fn git_get_log(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     cwd: String,
     count: Option<i64>,
 ) -> Vec<GitLogEntry> {
@@ -400,7 +473,7 @@ pub(crate) async fn git_get_log_native(cwd: String, count: Option<i64>) -> Vec<G
 #[tauri::command]
 pub async fn git_get_diff(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     cwd: String,
     commit_hash: Option<String>,
     file_path: Option<String>,
@@ -435,7 +508,7 @@ pub(crate) async fn git_get_diff_native(
 #[tauri::command]
 pub async fn git_get_diff_files(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Webview,
     cwd: String,
     commit_hash: Option<String>,
 ) -> Vec<GitFileEntry> {
@@ -467,7 +540,7 @@ pub(crate) async fn git_get_diff_files_native(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn git_get_root(app: AppHandle, window: WebviewWindow, cwd: String) -> Option<String> {
+pub async fn git_get_root(app: AppHandle, window: Webview, cwd: String) -> Option<String> {
     if let Some(result) =
         remote_invoke_for_window(&app, &window, "git:getRoot", vec![json!(cwd.clone())]).await
     {
@@ -496,11 +569,7 @@ pub(crate) async fn git_get_root_native(cwd: String) -> Option<String> {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn git_get_status(
-    app: AppHandle,
-    window: WebviewWindow,
-    cwd: String,
-) -> Vec<GitFileEntry> {
+pub async fn git_get_status(app: AppHandle, window: Webview, cwd: String) -> Vec<GitFileEntry> {
     if let Some(result) =
         remote_invoke_for_window(&app, &window, "git:status", vec![json!(cwd.clone())]).await
     {
@@ -526,6 +595,139 @@ pub(crate) async fn git_get_status_native(cwd: String) -> Vec<GitFileEntry> {
         Some(raw) => parse_status(&raw),
         None => Vec::new(),
     }
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GitMutationResult {
+    pub ok: bool,
+    pub file_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+async fn run_git_file_mutation(
+    cwd: String,
+    file_path: String,
+    verb: &'static str,
+    mut args: Vec<String>,
+) -> GitMutationResult {
+    let file_path = match validate_repo_relative_path(&file_path) {
+        Ok(path) => path,
+        Err(error) => {
+            return GitMutationResult {
+                ok: false,
+                file_path,
+                error: Some(error),
+            }
+        }
+    };
+    args.push("--".into());
+    args.push(file_path.clone());
+    let result = crate::async_rt::spawn_blocking({
+        let cwd = cwd.clone();
+        move || run_git_mutation(&cwd, &args, Duration::from_secs(15))
+    })
+    .await;
+    match result {
+        Ok(Ok(_)) => GitMutationResult {
+            ok: true,
+            file_path,
+            error: None,
+        },
+        Ok(Err(error)) => GitMutationResult {
+            ok: false,
+            file_path,
+            error: Some(error),
+        },
+        Err(error) => GitMutationResult {
+            ok: false,
+            file_path,
+            error: Some(format!("Unable to {verb} file: {error}")),
+        },
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn git_stage(
+    app: AppHandle,
+    window: Webview,
+    cwd: String,
+    file_path: String,
+) -> GitMutationResult {
+    if is_remote_profile_window(&app, &window) {
+        return GitMutationResult {
+            ok: false,
+            file_path,
+            error: Some("Git mutations are unavailable for this remote workspace.".into()),
+        };
+    }
+    run_git_file_mutation(
+        cwd,
+        file_path,
+        "stage",
+        vec!["--literal-pathspecs".into(), "add".into()],
+    )
+    .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn git_unstage(
+    app: AppHandle,
+    window: Webview,
+    cwd: String,
+    file_path: String,
+) -> GitMutationResult {
+    if is_remote_profile_window(&app, &window) {
+        return GitMutationResult {
+            ok: false,
+            file_path,
+            error: Some("Git mutations are unavailable for this remote workspace.".into()),
+        };
+    }
+    run_git_file_mutation(
+        cwd,
+        file_path,
+        "unstage",
+        vec![
+            "--literal-pathspecs".into(),
+            "restore".into(),
+            "--staged".into(),
+        ],
+    )
+    .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn git_revert_file(
+    app: AppHandle,
+    window: Webview,
+    cwd: String,
+    file_path: String,
+) -> GitMutationResult {
+    if is_remote_profile_window(&app, &window) {
+        return GitMutationResult {
+            ok: false,
+            file_path,
+            error: Some("Git mutations are unavailable for this remote workspace.".into()),
+        };
+    }
+    run_git_file_mutation(
+        cwd,
+        file_path,
+        "revert",
+        vec![
+            "--literal-pathspecs".into(),
+            "restore".into(),
+            "--source=HEAD".into(),
+            "--staged".into(),
+            "--worktree".into(),
+        ],
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -632,7 +834,7 @@ mod tests {
         assert_eq!(
             entries[0],
             GitFileEntry {
-                status: "M".into(),
+                status: " M".into(),
                 file: "src/foo.rs".into()
             }
         );
@@ -675,6 +877,17 @@ mod tests {
     fn parse_status_empty_returns_empty() {
         assert_eq!(parse_status(""), Vec::<GitFileEntry>::new());
         assert_eq!(parse_status("\n\n"), Vec::<GitFileEntry>::new());
+    }
+
+    #[test]
+    fn mutation_path_validation_rejects_escape_and_absolute_paths() {
+        assert!(validate_repo_relative_path("../outside.txt").is_err());
+        assert!(validate_repo_relative_path("/outside.txt").is_err());
+        assert!(validate_repo_relative_path("").is_err());
+        assert_eq!(
+            validate_repo_relative_path("src/components/Card.tsx").unwrap(),
+            "src/components/Card.tsx"
+        );
     }
 
     #[test]

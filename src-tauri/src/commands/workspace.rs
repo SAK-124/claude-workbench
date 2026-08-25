@@ -486,6 +486,7 @@ pub fn workspace_detach(
                     return;
                 }
             };
+            crate::apply_workbench_window_icon(&detached_window);
 
             let close_app = schedule_app.clone();
             let close_workspace_id = build_workspace_id.clone();

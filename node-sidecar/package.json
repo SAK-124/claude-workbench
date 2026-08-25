@@ -2,6 +2,7 @@
   "name": "@better-agent-terminal/node-sidecar",
   "version": "0.0.0",
   "private": true,
+  "packageManager": "pnpm@10.33.2",
   "description": "Node sidecar for the Tauri build of better-agent-terminal. Hosts the JSON-RPC server that bridges Rust (Tauri) to the Anthropic SDK + filesystem-backed handlers.",
   "type": "module",
   "main": "src/server.mjs",

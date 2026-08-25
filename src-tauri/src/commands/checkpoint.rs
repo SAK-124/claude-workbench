@@ -160,7 +160,10 @@ fn visible_files(root: &Path) -> Result<Vec<String>, String> {
         ],
     )?;
     let mut files = Vec::new();
-    for raw in bytes.split(|byte| *byte == 0).filter(|value| !value.is_empty()) {
+    for raw in bytes
+        .split(|byte| *byte == 0)
+        .filter(|value| !value.is_empty())
+    {
         let value = std::str::from_utf8(raw)
             .map_err(|_| "Repository contains a filename that is not valid UTF-8".to_string())?;
         safe_relative_path(value)?;
@@ -172,7 +175,8 @@ fn visible_files(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|error| format!("Unable to read {}: {error}", path.display()))?;
+    let file =
+        File::open(path).map_err(|error| format!("Unable to read {}: {error}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -196,15 +200,23 @@ fn file_mode(metadata: &fs::Metadata) -> u32 {
 
 #[cfg(not(unix))]
 fn file_mode(metadata: &fs::Metadata) -> u32 {
-    if metadata.permissions().readonly() { 0o444 } else { 0o666 }
+    if metadata.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    }
 }
 
 #[cfg(unix)]
 fn restore_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(mode) = mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-            .map_err(|error| format!("Unable to restore permissions for {}: {error}", path.display()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+            format!(
+                "Unable to restore permissions for {}: {error}",
+                path.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -222,13 +234,21 @@ fn restore_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
 }
 
 fn checkpoint_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let root = app_data::app_data_dir(app)?.join("workbench").join("checkpoints");
-    fs::create_dir_all(&root).map_err(|error| format!("Unable to create checkpoint storage: {error}"))?;
+    let root = app_data::app_data_dir(app)?
+        .join("workbench")
+        .join("checkpoints");
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("Unable to create checkpoint storage: {error}"))?;
     Ok(root)
 }
 
 fn validate_checkpoint_id(id: &str) -> Result<(), String> {
-    if id.len() < 8 || id.len() > 80 || !id.chars().all(|char| char.is_ascii_alphanumeric() || char == '-') {
+    if id.len() < 8
+        || id.len() > 80
+        || !id
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || char == '-')
+    {
         return Err("Invalid checkpoint id".into());
     }
     Ok(())
@@ -268,7 +288,10 @@ fn load_manifest(directory: &Path) -> Result<CheckpointManifest, String> {
     let manifest: CheckpointManifest = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Checkpoint manifest is corrupted: {error}"))?;
     if manifest.version.split('.').next() != Some("1") {
-        return Err(format!("Unsupported checkpoint version {}", manifest.version));
+        return Err(format!(
+            "Unsupported checkpoint version {}",
+            manifest.version
+        ));
     }
     Ok(manifest)
 }
@@ -349,8 +372,7 @@ fn snapshot_record(
         fs::create_dir_all(parent)
             .map_err(|error| format!("Unable to create checkpoint directory: {error}"))?;
     }
-    fs::copy(&source, &backup)
-        .map_err(|error| format!("Unable to back up {relative}: {error}"))?;
+    fs::copy(&source, &backup).map_err(|error| format!("Unable to back up {relative}: {error}"))?;
     Ok(CheckpointFileRecord {
         path: relative.into(),
         operation: "modify".into(),
@@ -381,7 +403,11 @@ fn create_checkpoint_at(
 ) -> CheckpointResult {
     let root = match canonical_git_root(&root_path) {
         Ok(root) => root,
-        Err(error) => return result_error(format!("Safe agent editing requires a Git repository: {error}")),
+        Err(error) => {
+            return result_error(format!(
+                "Safe agent editing requires a Git repository: {error}"
+            ))
+        }
     };
     let checkpoint_id = format!("{}-{}", now_ms(), std::process::id());
     let directory = match checkpoint_dir_from_root(storage_root, &checkpoint_id) {
@@ -490,11 +516,17 @@ fn finalize_checkpoint_at(directory: &Path) -> CheckpointResult {
         };
         let target = root.join(relative_path);
         let existing = by_path.remove(&relative);
-        let before_sha = existing.as_ref().and_then(|record| record.before_sha256.clone());
+        let before_sha = existing
+            .as_ref()
+            .and_then(|record| record.before_sha256.clone());
         let after = if target.exists() {
             let metadata = match fs::symlink_metadata(&target) {
                 Ok(value) if value.is_file() && !value.file_type().is_symlink() => value,
-                _ => return result_error(format!("Post-turn file is not a regular file: {relative}")),
+                _ => {
+                    return result_error(format!(
+                        "Post-turn file is not a regular file: {relative}"
+                    ))
+                }
             };
             match sha256_file(&target) {
                 Ok(hash) => Some((hash, file_mode(&metadata))),
@@ -560,7 +592,8 @@ fn restore_checkpoint_at(directory: &Path) -> CheckpointResult {
         Ok(value) => value,
         Err(error) => return result_error(error),
     };
-    if manifest.completed_at.is_none() || !matches!(manifest.status.as_str(), "open" | "conflicted") {
+    if manifest.completed_at.is_none() || !matches!(manifest.status.as_str(), "open" | "conflicted")
+    {
         return result_error("Checkpoint is not ready to undo");
     }
     let root = match canonical_git_root(&manifest.root_path) {
@@ -593,7 +626,9 @@ fn restore_checkpoint_at(directory: &Path) -> CheckpointResult {
         let _ = write_manifest(&directory, &manifest);
         return CheckpointResult {
             conflicts,
-            error: Some("Some files changed after this turn. Workbench did not overwrite them.".into()),
+            error: Some(
+                "Some files changed after this turn. Workbench did not overwrite them.".into(),
+            ),
             manifest: Some(manifest),
             ..Default::default()
         };
@@ -645,7 +680,9 @@ fn restore_checkpoint_at(directory: &Path) -> CheckpointResult {
 
     if let Some(index_tree) = manifest.index_tree.as_deref() {
         if let Err(error) = git_text(&root, &["read-tree", index_tree]) {
-            return result_error(format!("Files were restored, but the Git staging state could not be restored: {error}"));
+            return result_error(format!(
+                "Files were restored, but the Git staging state could not be restored: {error}"
+            ));
         }
     }
     manifest.status = "undone".into();
@@ -750,18 +787,26 @@ mod tests {
             args,
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string()
     }
 
     fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!("workbench-checkpoint-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "workbench-checkpoint-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&base);
         let repo = base.join("repo");
         let storage = base.join("storage");
         fs::create_dir_all(&repo).unwrap();
         fs::create_dir_all(&storage).unwrap();
         git(&repo, &["init", "-q"]);
-        git(&repo, &["config", "user.email", "workbench@example.invalid"]);
+        git(
+            &repo,
+            &["config", "user.email", "workbench@example.invalid"],
+        );
         git(&repo, &["config", "user.name", "Workbench Test"]);
         fs::write(repo.join("app.txt"), b"committed\n").unwrap();
         git(&repo, &["add", "app.txt"]);
@@ -811,7 +856,11 @@ mod tests {
         git(&repo, &["add", "app.txt"]);
 
         let finalized = finalize_checkpoint_at(&directory);
-        assert!(finalized.ok, "checkpoint finalize failed: {:?}", finalized.error);
+        assert!(
+            finalized.ok,
+            "checkpoint finalize failed: {:?}",
+            finalized.error
+        );
         let paths: BTreeSet<_> = finalized
             .manifest
             .as_ref()
@@ -824,9 +873,19 @@ mod tests {
         assert!(paths.contains("generated.txt"));
 
         let restored = restore_checkpoint_at(&directory);
-        assert!(restored.ok, "checkpoint restore failed: {:?}", restored.error);
-        assert_eq!(fs::read_to_string(repo.join("app.txt")).unwrap(), "dirty before\n");
-        assert_eq!(fs::read_to_string(repo.join("notes.txt")).unwrap(), "keep me\n");
+        assert!(
+            restored.ok,
+            "checkpoint restore failed: {:?}",
+            restored.error
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("app.txt")).unwrap(),
+            "dirty before\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            "keep me\n"
+        );
         assert!(!repo.join("generated.txt").exists());
         let status = git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
         assert!(status.lines().any(|line| line == " M app.txt"));
@@ -851,7 +910,10 @@ mod tests {
         let restored = restore_checkpoint_at(&directory);
         assert!(!restored.ok);
         assert_eq!(restored.conflicts, vec!["app.txt"]);
-        assert_eq!(fs::read_to_string(repo.join("app.txt")).unwrap(), "concurrent user edit\n");
+        assert_eq!(
+            fs::read_to_string(repo.join("app.txt")).unwrap(),
+            "concurrent user edit\n"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

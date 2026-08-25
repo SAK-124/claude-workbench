@@ -22,6 +22,8 @@ Workbench editor saves require:
 
 Symlink escape attempts fail containment. A changed disk hash returns a conflict and does not write.
 
+Workbench create, rename, and delete commands separately canonicalize the workspace root and target. They reject root deletion, separator-bearing names, outside paths, sensitive paths, and rename collisions. Deletion always requires a user confirmation in the renderer; symlinks are removed as links rather than followed.
+
 ## Agent turns and undo
 
 Composer-driven agent editing is denied for non-Git workspaces. Before a prompt is sent, Workbench snapshots Git-visible tracked and untracked files into application data, records Git HEAD and an index tree, and refuses the turn when a symlink, special file, file over 25 MiB, or total snapshot over 512 MiB requires explicit approval.
@@ -32,14 +34,16 @@ Checkpoints are never written into the repository. Unresolved checkpoints are re
 
 ## Claude credentials and permissions
 
-Native mode resolves an explicit approved path first and then the system-installed `claude` binary. Managed or bundled BAT Claude runtimes are disabled unless `CLAUDE_WORKBENCH_ALLOW_BUNDLED=1` is explicitly set for a compatibility build. Workbench does not read OAuth credentials. Native Workbench terminals force the official Claude permission UI even if the legacy BAT setting allows permission bypass.
+Native mode resolves an explicit approved path first and then the system-installed `claude` binary. Managed-runtime installation IPC, BAT account initialization, and credential-backed usage polling are disabled. Product and CI build aliases are locked to the lightweight bundle, and the direct bundled Claude/Codex packages were removed from the root dependency graph. A bundled BAT Claude runtime can be enabled only with the explicit development compatibility flag `CLAUDE_WORKBENCH_ALLOW_BUNDLED=1`; it is not used by pilot builds. Workbench does not read OAuth credentials. Native Workbench terminals force the official Claude permission UI even if the legacy BAT setting allows permission bypass.
 
 ## Context redaction
 
 Visual packets recursively redact keys resembling authorization, cookies, tokens, secrets, passwords, credentials, and API keys. Bearer/basic authorization text and secret-like assignments are replaced. Payloads are capped, large DOM/source/style collections are truncated, and the exact redacted packet is shown before inclusion.
 
-This is defense in depth, not a proof that screenshots contain no secrets. Screenshot capture remains disabled in the current vertical slice until a user-visible masking and review path is complete.
+Screenshot cloning removes form values, password-like attributes, `srcdoc`, scripts, styles, and picker overlays before bounded local rasterization. The exact packet and screenshots are visible before inclusion. This is defense in depth, not proof that arbitrary page text or imagery contains no secrets, so the user remains the final reviewer.
 
 ## Network and cost
 
-Telemetry is off. Workbench adds no cloud account, AI gateway, source upload, paid API path, or analytics. Preview launches local project processes only after user action. Fast Mode and automatic Claude repair loops are not implemented. Remote BAT server auto-start is disabled. The updater is not surfaced by the Workbench shell and updater artifact generation is disabled for internal builds.
+Telemetry is off. Workbench adds no cloud account, AI gateway, source upload, paid API path, or analytics. Preview launches local project processes only after user action. Fast Mode requires explicit action in the official CLI; automatic Claude repair loops never run. BAT remote/mobile IPC, the `--bat-server` desktop mode, and the `bat-server` build target are disabled. The inherited remote implementation files remain only as internal fork compatibility code used by local host abstractions and are unreachable from the Workbench desktop. The updater plugin, capability, configuration, and artifact generation are removed from internal builds.
+
+Production fixture builds are scanned for picker globals, bridge token header names, adapter module names, and Workbench endpoints. React/Vite and Next.js production-leak tests fail the build if any are present.

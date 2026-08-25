@@ -2,9 +2,8 @@ import { host } from '../host-api'
 import type { AppSettings, ShellType, FontType, ColorPresetId, EnvVariable, AgentCommandType, StatuslineItemConfig, StatuslineItemId, LanguageCode, ClaudeEffortMode, CodexEffortLevel } from '../types'
 import type { AgentPresetId } from '../types/agent-presets'
 import { getAgentPreset } from '../types/agent-presets'
-import { CODEX_EFFORT_LEVELS, FONT_OPTIONS, COLOR_PRESETS, AGENT_COMMAND_OPTIONS, STATUSLINE_ITEMS } from '../types'
+import { FONT_OPTIONS, COLOR_PRESETS, STATUSLINE_ITEMS } from '../types'
 import { CLAUDE_BUILTIN_MODELS, CLAUDE_OPUS_47_1M_PRESET, normalizeClaudeModelSelection } from '../utils/claude-model-presets'
-import { CODEX_MODELS } from '../utils/codex-models'
 
 type Listener = () => void
 
@@ -52,7 +51,7 @@ const defaultSettings: AppSettings = {
 }
 
 function normalizeDefaultAgent(value: unknown): AgentPresetId {
-  if (value === 'openai-agent') return 'codex-agent'
+  if (value === 'openai-agent') return 'claude-code'
   if (typeof value === 'string') {
     const preset = getAgentPreset(value)
     if (preset && (!preset.debug || host.debug.isDebugMode === true)) return value as AgentPresetId
@@ -401,13 +400,7 @@ class SettingsStore {
     if (this.settings.agentCommandType === 'custom') {
       return this.settings.agentCustomCommand || null
     }
-    if (this.settings.agentCommandType === 'codex') {
-      return this.settings.allowBypassPermissions
-        ? 'codex --yolo'
-        : 'codex'
-    }
-    const option = AGENT_COMMAND_OPTIONS.find(o => o.id === this.settings.agentCommandType)
-    return option?.command || null
+    return this.settings.agentCommandType === 'claude' ? 'claude' : null
   }
 
   // Get terminal colors based on preset or custom settings
@@ -473,12 +466,11 @@ class SettingsStore {
         }
         parsed.defaultClaudeModel = normalizeClaudeModelSelection(parsed.defaultClaudeModel)
         parsed.defaultModel = undefined
-        parsed.defaultCodexModel = typeof parsed.defaultCodexModel === 'string' ? parsed.defaultCodexModel || undefined : undefined
+        parsed.defaultCodexModel = undefined
         parsed.defaultClaudeModelCustom = parsed.defaultClaudeModelCustom === true || (!!parsed.defaultClaudeModel && !isModelInList(parsed.defaultClaudeModel, CLAUDE_BUILTIN_MODELS)) || undefined
-        parsed.defaultCodexModelCustom = parsed.defaultCodexModelCustom === true || (!!parsed.defaultCodexModel && !isModelInList(parsed.defaultCodexModel, CODEX_MODELS)) || undefined
-        if (!parsed.defaultCodexEffort && CODEX_EFFORT_LEVELS.includes(parsed.defaultEffort)) {
-          parsed.defaultCodexEffort = parsed.defaultEffort
-        }
+        parsed.defaultCodexModelCustom = undefined
+        parsed.defaultCodexEffort = undefined
+        parsed.codexUnifiedAccounts = undefined
         parsed.defaultAgent = normalizeDefaultAgent(parsed.defaultAgent)
         this.settings = { ...defaultSettings, ...parsed }
         this.notify()

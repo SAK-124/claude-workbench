@@ -914,7 +914,10 @@ mod tests {
             "profiles": [{ "id": "x", "name": "X", "type": "local", "someFutureSecret": "nope" }],
         });
         let raw = serde_json::to_string(&strip_profile_secrets(&payload)).expect("serializes");
-        assert!(!raw.contains("someFutureSecret"), "unknown field kept: {raw}");
+        assert!(
+            !raw.contains("someFutureSecret"),
+            "unknown field kept: {raw}"
+        );
     }
 
     #[test]
@@ -942,7 +945,10 @@ mod tests {
         let sanitized = remote_event_params_for_clients("profile:changed", &payload);
         let args = event_params_to_legacy_v1_args("profile:changed", sanitized.as_ref());
         let raw = serde_json::to_string(&args).expect("serializes");
-        assert!(!raw.contains("remoteToken"), "token leaked via v1 args: {raw}");
+        assert!(
+            !raw.contains("remoteToken"),
+            "token leaked via v1 args: {raw}"
+        );
         assert_eq!(args[0]["profiles"][1]["id"], json!("hyper"));
     }
 
@@ -996,7 +1002,10 @@ mod tests {
         // the more useful log line than "budget spent".
         let seen_b_and_c = json!({ "type": "event", REMOTE_RELAY_PATH_KEY: [HOST_B, HOST_C] });
         assert_eq!(relay_frame(&seen_b_and_c, HOST_B), Err(RelayRefusal::Cycle));
-        assert_eq!(relay_frame(&seen_b_and_c, HOST_A), Err(RelayRefusal::HopLimit));
+        assert_eq!(
+            relay_frame(&seen_b_and_c, HOST_A),
+            Err(RelayRefusal::HopLimit)
+        );
     }
 
     #[test]
@@ -1047,9 +1056,15 @@ mod tests {
         });
         assert_eq!(relay_frame(&long, HOST_A), Err(RelayRefusal::Malformed));
         // A host with no identity cannot prove it is not already in the path.
-        assert_eq!(relay_frame(&event_frame(), "   "), Err(RelayRefusal::Malformed));
+        assert_eq!(
+            relay_frame(&event_frame(), "   "),
+            Err(RelayRefusal::Malformed)
+        );
         // A frame that is not an object has nowhere to carry provenance.
-        assert_eq!(relay_frame(&json!("bare"), HOST_A), Err(RelayRefusal::Malformed));
+        assert_eq!(
+            relay_frame(&json!("bare"), HOST_A),
+            Err(RelayRefusal::Malformed)
+        );
     }
 
     #[test]
@@ -1561,7 +1576,8 @@ mod tests {
     fn command_pushes_reach_remote_clients_intact() {
         assert!(is_proxied_remote_event("claude:commands"));
 
-        let commands = json!([{ "name": "security-review", "description": "", "argumentHint": "" }]);
+        let commands =
+            json!([{ "name": "security-review", "description": "", "argumentHint": "" }]);
         let params = json!({ "sessionId": "s1", "commands": commands });
         let args = event_params_to_legacy_v1_args("claude:commands", &params);
         assert_eq!(args, vec![json!("s1"), commands.clone()]);

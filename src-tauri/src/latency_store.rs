@@ -106,7 +106,10 @@ impl LatencyStore {
     /// sidecar's event path, and a full disk or a locked file must not take down
     /// agent output. Statistics are the feature that can afford to lose a row.
     pub fn append(&self, sample: &Value) {
-        let at = sample.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+        let at = sample
+            .get("at")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(now_ms);
         let day = day_label(day_index(at));
 
         // Pruning rides on the day rollover rather than a timer thread: the only
@@ -281,10 +284,8 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "bat-latency-{}-{tag}-{unique}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bat-latency-{}-{tag}-{unique}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -328,7 +329,11 @@ mod tests {
         store.append(&sample(at(20_001, 4), 3_333));
 
         let first = fs::read_to_string(dir.join("metrics/latency-2024-10-04.jsonl")).unwrap();
-        assert_eq!(first.lines().count(), 2, "both same-day samples in one file");
+        assert_eq!(
+            first.lines().count(),
+            2,
+            "both same-day samples in one file"
+        );
         assert!(first.contains("1111") && first.contains("2222"));
 
         let second = fs::read_to_string(dir.join("metrics/latency-2024-10-05.jsonl")).unwrap();
@@ -356,10 +361,19 @@ mod tests {
 
         prune(&metrics, today, RETENTION_DAYS);
 
-        assert!(metrics.join(format!("latency-{kept}.jsonl")).exists(), "day 60 of 60 kept");
-        assert!(!metrics.join(format!("latency-{expired}.jsonl")).exists(), "day 61 dropped");
+        assert!(
+            metrics.join(format!("latency-{kept}.jsonl")).exists(),
+            "day 60 of 60 kept"
+        );
+        assert!(
+            !metrics.join(format!("latency-{expired}.jsonl")).exists(),
+            "day 61 dropped"
+        );
         assert!(!metrics.join(format!("latency-{ancient}.jsonl")).exists());
-        assert!(metrics.join("notes.txt").exists(), "foreign files left alone");
+        assert!(
+            metrics.join("notes.txt").exists(),
+            "foreign files left alone"
+        );
     }
 
     #[test]
@@ -472,12 +486,18 @@ mod tests {
 
         assert_eq!(
             *forwarded.lock().unwrap(),
-            vec!["pty:output".to_string(), "agent:latency-sample-v2".to_string()],
+            vec![
+                "pty:output".to_string(),
+                "agent:latency-sample-v2".to_string()
+            ],
             "only the sample channel is swallowed"
         );
         let stored = fs::read_to_string(day_file(&dir, &day_label(20_000))).unwrap();
         assert!(stored.contains("1234"));
-        assert!(!stored.contains("9999"), "a look-alike channel is not stored");
+        assert!(
+            !stored.contains("9999"),
+            "a look-alike channel is not stored"
+        );
         assert!(!stored.contains("hello"));
     }
 

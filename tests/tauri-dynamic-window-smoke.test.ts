@@ -18,12 +18,12 @@ const exePath = resolve(
   'src-tauri',
   'target',
   process.env.TAURI_PROFILE === 'debug' ? 'debug' : 'release',
-  process.platform === 'win32' ? 'better-agent-terminal.exe' : 'better-agent-terminal',
+  process.platform === 'win32' ? 'ClaudeWorkbench.exe' : 'ClaudeWorkbench',
 )
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 const electronProductName = 'BetterAgentTerminal'
-const tauriIdentifier = 'org.tonyq.better-agent-terminal'
+const tauriIdentifier = 'com.claudeworkbench.desktop'
 
 function appDataDir(): string {
   const electronDir = electronAppDataDir()

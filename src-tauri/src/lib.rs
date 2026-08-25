@@ -1,4 +1,4 @@
-// Tauri shell entrypoint for Better Agent Terminal.
+// Tauri shell entrypoint for Claude Workbench.
 //
 // This file is intentionally small: the Electron preload still owns most of
 // the host surface during the migration. Each new command lands here behind
@@ -36,6 +36,8 @@ mod runtime_catalog;
 // (commands/runtime.rs delegates the codex download/extract/place to it) and
 // the headless bat-server, which self-provisions codex from it on startup.
 mod runtime_install;
+#[cfg(feature = "desktop")]
+mod shell_navigation_guard;
 mod sidecar;
 mod subprocess;
 #[cfg(feature = "desktop")]
@@ -47,14 +49,14 @@ mod window_registry;
 // tauri-free `run_headless_server`, so gate these to keep that build clean.
 #[cfg(feature = "desktop")]
 use commands::{
-    agent as agent_cmd, app as app_cmd, checkpoint as checkpoint_cmd, claude as claude_cmd, claude_channel as claude_channel_cmd,
-    claude_cli as claude_cli_cmd, clipboard as clipboard_cmd, debug as debug_cmd,
-    dialog as dialog_cmd, fs as fs_cmd, fugu as fugu_cmd, git as git_cmd, github as github_cmd,
+    app as app_cmd, checkpoint as checkpoint_cmd, claude as claude_cmd, clipboard as clipboard_cmd,
+    debug as debug_cmd, dialog as dialog_cmd, fs as fs_cmd, git as git_cmd, github as github_cmd,
     image as image_cmd, notification as notification_cmd, preview as preview_cmd,
-    profile as profile_cmd, pty as pty_cmd,
-    remote as remote_cmd, runtime as runtime_cmd, settings, shell as shell_cmd,
-    snippet as snippet_cmd, tunnel as tunnel_cmd, update as update_cmd,
-    worker_buffer as worker_buffer_cmd, workspace as workspace_cmd, worktree as worktree_cmd,
+    profile as profile_cmd, pty as pty_cmd, settings, shell as shell_cmd, snippet as snippet_cmd,
+    workbench_claude_config as workbench_claude_config_cmd,
+    workbench_diagnostics as workbench_diagnostics_cmd,
+    workbench_metadata as workbench_metadata_cmd, worker_buffer as worker_buffer_cmd,
+    workspace as workspace_cmd, worktree as worktree_cmd,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -154,19 +156,21 @@ pub fn run_headless_server_cli(context: tauri::Context<tauri::Wry>) -> i32 {
 pub fn run(context: tauri::Context<tauri::Wry>) {
     let app = app_builder(false)
         .build(context)
-        .expect("error while building better-agent-terminal");
+        .expect("error while building Claude Workbench");
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } = event {
             app_handle
                 .state::<preview_cmd::PreviewBridgeState>()
                 .stop_all();
-            // Capture refreshed Codex tokens / memory back to the active
-            // account's store before exit (no-op unless unified mode is ON).
-            codex_app_server::snapshot_active_identity_on_exit(
-                &crate::host_context::HostContext::from_app(app_handle.clone()),
-            );
         }
     });
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn apply_workbench_window_icon(window: &tauri::WebviewWindow) {
+    if let Some(icon) = window.app_handle().default_window_icon() {
+        let _ = window.set_icon(icon.clone());
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -174,10 +178,10 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .menu(app_menu::build)
         .on_menu_event(app_menu::handle_event)
+        .plugin(shell_navigation_guard::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pty_cmd::PtyState::default())
         .manage(notification_cmd::NotificationState::default())
         .manage(notification_cmd::AgentNotificationState::default())
@@ -198,30 +202,10 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
                 panic_log::install(data_dir);
             }
             if !headless {
-                // Tier 2 is the default: recover from an interrupted swap and
-                // auto-migrate legacy multi-HOME Codex accounts into the unified
-                // model on first run. Runs off the UI thread (copy-only, idempotent;
-                // no-op when the user has explicitly disabled unified mode).
-                {
-                    let codex_state = app
-                        .state::<codex_app_server::CodexAppServerState>()
-                        .inner()
-                        .clone();
-                    let handle = crate::host_context::HostContext::from_app(app.handle().clone());
-                    std::thread::spawn(move || codex_state.init_unified_on_startup(&handle));
-                }
                 if let Some(window) = app.get_webview_window("main") {
+                    apply_workbench_window_icon(&window);
                     app_cmd::attach_window_lifecycle(&window);
                 }
-                // Claude Workbench is local-first. The imported BAT remote
-                // server remains available only through the legacy build
-                // surface and is never started automatically.
-                // Host-wide 5h/7d subscription usage poller (one thread per
-                // host, active account per tick). Rust-side so it survives
-                // sidecar restarts and works before the node runtime exists.
-                claude_usage::start(host_context::HostContext::from_app(
-                    app.handle().clone(),
-                ));
                 if let Ok(token) = std::env::var("BAT_TAURI_DYNAMIC_WINDOW_SMOKE_TOKEN") {
                     let handle = app.handle().clone();
                     std::thread::spawn(move || {
@@ -241,12 +225,6 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             settings::settings_get_shell_path,
             settings::settings_clear_terminal_history,
             settings::settings_detect_cx,
-            fugu_cmd::codex_fugu_status,
-            fugu_cmd::codex_fugu_set_key,
-            runtime_cmd::runtime_get_status,
-            runtime_cmd::runtime_install,
-            runtime_cmd::runtime_open_runtime_folder,
-            runtime_cmd::runtime_clear_managed,
             shell_cmd::shell_open_external,
             shell_cmd::shell_open_path,
             shell_cmd::shell_reveal_path,
@@ -262,9 +240,13 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             fs_cmd::fs_list_dirs,
             fs_cmd::fs_mkdir,
             fs_cmd::fs_delete_path,
+            fs_cmd::fs_create_workspace_entry,
+            fs_cmd::fs_rename_workspace_entry,
+            fs_cmd::fs_remove_workspace_entry,
             fs_cmd::fs_quick_locations,
             fs_cmd::fs_resolve_path_links,
             fs_cmd::fs_search,
+            fs_cmd::fs_search_text,
             fs_cmd::fs_watch,
             fs_cmd::fs_unwatch,
             fs_cmd::remote_upload_file_to_host,
@@ -275,14 +257,28 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             checkpoint_cmd::workbench_checkpoint_restore,
             checkpoint_cmd::workbench_checkpoint_accept,
             preview_cmd::workbench_preview_profile_dir,
+            preview_cmd::workbench_preview_health_check,
+            preview_cmd::workbench_preview_open_devtools,
+            preview_cmd::workbench_preview_clear_site_data,
+            preview_cmd::workbench_preview_capture,
             preview_cmd::workbench_preview_bridge_start,
             preview_cmd::workbench_preview_bridge_stop,
             preview_cmd::workbench_preview_eval_picker,
+            preview_cmd::workbench_preview_validate_cwd,
+            workbench_metadata_cmd::workbench_metadata_get,
+            workbench_metadata_cmd::workbench_metadata_set,
+            workbench_metadata_cmd::workbench_session_index_replace,
+            workbench_metadata_cmd::workbench_checkpoint_index_upsert,
+            workbench_metadata_cmd::workbench_worktree_index_upsert,
+            workbench_claude_config_cmd::workbench_claude_configuration_inspect,
+            workbench_diagnostics_cmd::workbench_diagnostics_run,
             clipboard_cmd::clipboard_save_image,
             clipboard_cmd::clipboard_write_text,
             clipboard_cmd::clipboard_write_image,
             image_cmd::image_read_as_data_url,
             image_cmd::image_save_data_url,
+            image_cmd::image_save_temp_data_url,
+            fs_cmd::fs_save_temp_text,
             pty_cmd::pty_create,
             pty_cmd::pty_write,
             pty_cmd::pty_read_buffer,
@@ -298,11 +294,6 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             workspace_cmd::workspace_detach,
             workspace_cmd::workspace_reattach,
             workspace_cmd::workspace_move_to_window,
-            update_cmd::update_get_version,
-            update_cmd::update_check,
-            update_cmd::update_get_bundle_mode,
-            update_cmd::update_check_native,
-            update_cmd::update_install,
             debug_cmd::debug_is_debug_mode,
             debug_cmd::debug_is_pty_input_trace,
             debug_cmd::debug_log,
@@ -314,6 +305,9 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             git_cmd::git_get_diff_files,
             git_cmd::git_get_root,
             git_cmd::git_get_status,
+            git_cmd::git_stage,
+            git_cmd::git_unstage,
+            git_cmd::git_revert_file,
             app_cmd::app_get_window_id,
             app_cmd::app_get_window_index,
             app_cmd::app_get_launch_profile,
@@ -322,6 +316,8 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             app_cmd::app_set_title,
             app_cmd::app_resolve_profile_window_close,
             app_cmd::app_new_window,
+            app_cmd::app_open_detached_preview,
+            app_cmd::app_close_detached_preview,
             app_cmd::app_take_fresh_window_flag,
             app_cmd::app_focus_next_window,
             app_cmd::app_open_new_instance,
@@ -364,95 +360,32 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             profile_cmd::profile_duplicate,
             profile_cmd::profile_activate,
             profile_cmd::profile_deactivate,
-            claude_cmd::claude_ping,
-            claude_cmd::claude_auth_status,
-            claude_cmd::claude_account_list,
-            claude_cmd::claude_start_session,
-            claude_cmd::claude_send_message,
-            claude_cmd::claude_stop_session,
-            claude_cmd::claude_abort_session,
-            claude_cmd::claude_interrupt_turn,
-            claude_cmd::claude_stop_task,
-            claude_cmd::claude_auth_logout,
-            claude_cmd::claude_auth_login_start,
-            claude_cmd::claude_auth_login_submit_code,
-            claude_cmd::claude_auth_login_cancel,
-            claude_cmd::claude_account_import_current,
-            claude_cmd::claude_account_switch,
-            claude_cmd::claude_account_remove,
-            claude_cmd::claude_account_mark_warning_shown,
-            claude_cmd::codex_account_info,
-            claude_cmd::codex_account_list,
-            claude_cmd::codex_account_switch,
-            claude_cmd::codex_unified_status,
-            claude_cmd::codex_unified_migrate,
-            claude_cmd::codex_account_capture_current,
-            claude_cmd::codex_account_remove_unified,
-            claude_cmd::codex_account_login,
-            claude_cmd::codex_account_login_cancel,
-            claude_cmd::codex_account_login_device_start,
-            claude_cmd::codex_account_login_device_poll,
-            claude_cmd::codex_account_login_device_cancel,
             claude_cmd::claude_get_cli_path,
             claude_cmd::workbench_claude_binary_set,
             claude_cmd::workbench_claude_binary_probe,
+            claude_cmd::workbench_claude_capabilities_probe,
             claude_cmd::claude_prepare_cli_session,
             claude_cmd::claude_list_sessions,
-            claude_cmd::claude_get_supported_models,
-            claude_cmd::claude_get_supported_efforts,
-            claude_cmd::claude_get_supported_codex_sandbox_modes,
-            claude_cmd::claude_get_supported_codex_approval_policies,
-            claude_cmd::claude_get_supported_commands,
-            claude_cmd::claude_get_supported_agents,
-            claude_cmd::claude_get_account_info,
+            claude_cmd::workbench_claude_session_read,
+            claude_cmd::workbench_claude_context_stage,
+            claude_cmd::workbench_claude_context_cleanup,
+            claude_cmd::claude_start_session,
+            claude_cmd::claude_resume_session,
+            claude_cmd::claude_send_message,
+            claude_cmd::claude_stop_session,
+            claude_cmd::claude_abort_session,
             claude_cmd::claude_get_session_state,
-            claude_cmd::claude_get_session_meta,
-            claude_cmd::claude_get_context_usage,
-            claude_cmd::claude_get_worktree_status,
-            claude_cmd::claude_scan_skills,
-            claude_cmd::claude_cleanup_worktree,
-            claude_cmd::claude_set_auto_continue,
-            claude_cmd::claude_get_auto_continue,
             claude_cmd::claude_set_permission_mode,
-            claude_cmd::claude_set_codex_sandbox_mode,
-            claude_cmd::claude_set_codex_approval_policy,
             claude_cmd::claude_set_model,
             claude_cmd::claude_set_effort,
-            claude_cmd::claude_reset_session,
-            claude_cmd::claude_resume_session,
-            claude_cmd::claude_client_resume,
-            claude_cmd::claude_fork_session,
-            claude_cmd::claude_fetch_subagent_messages,
-            claude_cmd::claude_rest_session,
-            claude_cmd::claude_wake_session,
-            claude_cmd::claude_is_resting,
-            claude_cmd::claude_archive_messages,
-            claude_cmd::claude_load_archived,
-            claude_cmd::claude_clear_archive,
-            claude_cmd::claude_rewind_to_prompt,
             claude_cmd::claude_resolve_permission,
             claude_cmd::claude_resolve_ask_user,
-            claude_cmd::claude_check_mcp_json_status,
-            claude_cmd::claude_enable_all_project_mcp,
-            claude_channel_cmd::claude_channel_get_capabilities,
-            claude_channel_cmd::claude_channel_start_session,
-            claude_channel_cmd::claude_channel_send_message,
-            claude_channel_cmd::claude_channel_stop_session,
-            claude_channel_cmd::claude_channel_get_status,
-            claude_cli_cmd::claude_cli_get_capabilities,
-            claude_cli_cmd::claude_cli_start_session,
-            claude_cli_cmd::claude_cli_stop_session,
-            claude_cli_cmd::claude_cli_get_status,
             worktree_cmd::worktree_create,
             worktree_cmd::worktree_remove,
             worktree_cmd::worktree_status,
+            worktree_cmd::worktree_commit,
             worktree_cmd::worktree_merge,
             worktree_cmd::worktree_rehydrate,
-            agent_cmd::agent_get_supported_session_types,
-            agent_cmd::agent_list_presets,
-            claude_usage::agent_usage_snapshot,
-            claude_usage::agent_usage_peek,
-            agent_cmd::agent_latency_samples,
             worker_buffer_cmd::worker_buffer_init,
             worker_buffer_cmd::worker_buffer_append,
             worker_buffer_cmd::worker_buffer_read_all,
@@ -460,16 +393,6 @@ fn app_builder(headless: bool) -> tauri::Builder<tauri::Wry> {
             worker_buffer_cmd::worker_procfile_load,
             worker_buffer_cmd::worker_procfile_start,
             worker_buffer_cmd::worker_procfile_stop,
-            remote_cmd::remote_start_server,
-            remote_cmd::remote_stop_server,
-            remote_cmd::remote_server_status,
-            remote_cmd::remote_rotate_token,
-            remote_cmd::remote_connect,
-            remote_cmd::remote_disconnect,
-            remote_cmd::remote_client_status,
-            remote_cmd::remote_test_connection,
-            remote_cmd::remote_list_profiles,
-            tunnel_cmd::tunnel_get_connection,
         ])
 }
 

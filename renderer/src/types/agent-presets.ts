@@ -76,39 +76,6 @@ export const AGENT_PRESETS: AgentPreset[] = [
     needsGitRepo: true,
   },
   {
-    id: 'codex-agent',
-    name: 'Codex Agent',
-    icon: '⬡',
-    color: '#10a37f',
-    backend: 'sdk',
-  },
-  {
-    id: 'codex-agent-worktree',
-    name: 'Codex Agent (Worktree)',
-    icon: '⬡',
-    color: '#10a37f',
-    backend: 'sdk',
-    needsGitRepo: true,
-  },
-  {
-    // Experimental Sakana Fugu provider via the Codex app-server (BAT_DEBUG
-    // only). Same SDK runtime as Codex Agent; defaults to the "fugu" model
-    // which routes thread/start through provider "sakana".
-    id: 'codex-fugu',
-    name: 'Codex Fugu Agent',
-    icon: '🐡',
-    color: '#06b6d4',
-    backend: 'sdk',
-    debug: true,
-  },
-  {
-    id: 'codex-cli',
-    name: 'Codex CLI',
-    icon: '▶',
-    color: '#10a37f',
-    backend: 'pty',
-  },
-  {
     id: 'none',
     name: 'Terminal',
     icon: '⌘',

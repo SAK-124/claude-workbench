@@ -14,6 +14,14 @@ import { dispatchTauriNativeDrop } from './utils/tauri-native-drop'
 
 type BatAppAPI = any
 
+// Retain the inherited adapter code for upstream merge reference, but make the
+// removed BAT provider/network surfaces statically unreachable in Workbench
+// production bundles. Rolldown eliminates these false branches.
+const WORKBENCH_LEGACY_PROVIDER_SURFACES = false
+const WORKBENCH_LEGACY_CLAUDE_TEST_SURFACES = (import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD === true
+  ? false
+  : (globalThis as { __WORKBENCH_TEST_LEGACY_SURFACES__?: boolean }).__WORKBENCH_TEST_LEGACY_SURFACES__ === true
+
 export type HostKind = 'tauri' | 'unknown'
 
 interface TauriInternals { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown }
@@ -517,7 +525,7 @@ function createTauriHost(): BatAppAPI {
         error?: string
       }>('settings_detect_cx'),
     },
-    runtime: {
+    ...(WORKBENCH_LEGACY_PROVIDER_SURFACES ? { runtime: {
       getStatus: () => getInvoke()<unknown>('runtime_get_status'),
       install: (tool: string) => getInvoke()<unknown>('runtime_install', { tool }),
       openRuntimeFolder: () => getInvoke()<void>('runtime_open_runtime_folder'),
@@ -525,7 +533,7 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<void>('runtime_clear_managed', tool ? { tool } : {}),
       onChanged: (callback: (payload: unknown) => void) =>
         listenAdapter<unknown>('runtime:changed', callback),
-    },
+    } } : {}),
     shell: {
       openExternal: (url: string) => getInvoke()<void>('shell_open_external', { url }),
       openPath: (path: string) => getInvoke()<void>('shell_open_path', { path }),
@@ -570,8 +578,12 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<string>('image_read_as_data_url', { path: filePath }),
       saveDataUrl: (dataUrl: string, defaultName?: string) =>
         getInvoke()<string | null>('image_save_data_url', { dataUrl, defaultName }),
+      saveTempDataUrl: (dataUrl: string, defaultName?: string) =>
+        getInvoke()<string>('image_save_temp_data_url', { dataUrl, defaultName }),
     },
     fs: {
+      saveTempText: (content: string, defaultName?: string) =>
+        getInvoke()<string>('fs_save_temp_text', { content, defaultName }),
       readFile: (filePath: string) =>
         getInvoke()<{ content?: string; error?: string; size?: number; sha256?: string }>(
           'fs_read_file',
@@ -611,6 +623,18 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<{ path: string } | { error: string }>('fs_mkdir', { parentPath, name }),
       deletePath: (targetPath: string) =>
         getInvoke()<{ path: string } | { error: string }>('fs_delete_path', { targetPath }),
+      createWorkspaceEntry: (rootPath: string, parentPath: string, name: string, isDirectory: boolean) =>
+        getInvoke()<{ path?: string; error?: string }>('fs_create_workspace_entry', {
+          rootPath, parentPath, name, isDirectory,
+        }),
+      renameWorkspaceEntry: (rootPath: string, targetPath: string, newName: string) =>
+        getInvoke()<{ path?: string; error?: string }>('fs_rename_workspace_entry', {
+          rootPath, targetPath, newName,
+        }),
+      removeWorkspaceEntry: (rootPath: string, targetPath: string) =>
+        getInvoke()<{ path?: string; error?: string }>('fs_remove_workspace_entry', {
+          rootPath, targetPath,
+        }),
       quickLocations: () =>
         getInvoke()<{ name: string; path: string; kind: 'home' | 'drive' | 'volume' | 'root' }[]>(
           'fs_quick_locations',
@@ -619,6 +643,11 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<{ name: string; path: string; isDirectory: boolean }[]>(
           'fs_search',
           { dirPath, query, ...(filesOnly ? { filesOnly: true } : {}) },
+        ),
+      searchText: (dirPath: string, query: string) =>
+        getInvoke()<{ path: string; line: number; column: number; preview: string }[]>(
+          'fs_search_text',
+          { dirPath, query },
         ),
       // Path-link resolution and file watching are native Rust routes.
       // They keep the renderer-facing path/result/event contract intact.
@@ -640,7 +669,7 @@ function createTauriHost(): BatAppAPI {
       onChanged: (callback: (dirPath: string) => void) =>
         listenAdapter<string>('fs:changed', callback),
     },
-    update: {
+    ...(WORKBENCH_LEGACY_PROVIDER_SURFACES ? { update: {
       getVersion: () => getInvoke()<string>('update_get_version'),
       // Tauri handles this natively in Rust and returns the same
       // shape consumed by UpdateNotification.
@@ -661,7 +690,7 @@ function createTauriHost(): BatAppAPI {
         listenAdapter<{ downloaded: number; total: number | null }>('update://download-progress', callback),
       onDownloadFinished: (callback: () => void) =>
         listenAdapter<unknown>('update://download-finished', () => callback()),
-    },
+    } } : {}),
     debug: {
       // Renderer logs forward to Rust and are persisted under
       // <app-data>/logs/debug.log, matching the previous debuggability.
@@ -831,6 +860,10 @@ function createTauriHost(): BatAppAPI {
       onStatsRequested: (callback: () => void) =>
         listenAdapter<unknown>('app:stats-requested', () => callback()),
       newWindow: () => getInvoke()<string>('app_new_window'),
+      openDetachedPreview: (workspaceId: string) =>
+        getInvoke()<string>('app_open_detached_preview', { workspaceId }),
+      closeDetachedPreview: (workspaceId: string) =>
+        getInvoke()<boolean>('app_close_detached_preview', { workspaceId }),
       takeFreshWindowFlag: () => getInvoke()<boolean>('app_take_fresh_window_flag'),
       focusNextWindow: () => getInvoke()<boolean>('app_focus_next_window'),
       openNewInstance: (profileId: string) =>
@@ -865,7 +898,7 @@ function createTauriHost(): BatAppAPI {
           { cwd, number, body },
         ),
     },
-    codex: {
+    ...(WORKBENCH_LEGACY_PROVIDER_SURFACES ? { codex: {
       accountInfo: () => getInvoke()<unknown>('codex_account_info'),
       accountList: () => getInvoke()<unknown>('codex_account_list'),
       accountSwitch: (codexHome: string) =>
@@ -904,9 +937,10 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<{ codexHome: string | null; providerConfigured: boolean; keyConfigured: boolean }>('codex_fugu_status'),
       fuguSetKey: (apiKey: string) =>
         getInvoke()<{ codexHome: string | null; providerConfigured: boolean; keyConfigured: boolean }>('codex_fugu_set_key', { apiKey }),
-    },
+    } } : {}),
     git: {
-      // Read-only git wrappers — see src-tauri/src/commands/git.rs.
+      // Read and bounded single-file mutation wrappers — see
+      // src-tauri/src/commands/git.rs. Mutations use literal pathspecs.
       // The Rust side returns safe defaults (None / empty Vec / empty String)
       // when git fails or the cwd isn't a repo, mirroring the host handlers.
       getGithubUrl: (folderPath: string) =>
@@ -929,6 +963,12 @@ function createTauriHost(): BatAppAPI {
         getInvoke()<string | null>('git_get_root', { cwd }),
       getStatus: (cwd: string) =>
         getInvoke()<{ status: string; file: string }[]>('git_get_status', { cwd }),
+      stage: (cwd: string, filePath: string) =>
+        getInvoke()<{ ok: boolean; filePath: string; error?: string }>('git_stage', { cwd, filePath }),
+      unstage: (cwd: string, filePath: string) =>
+        getInvoke()<{ ok: boolean; filePath: string; error?: string }>('git_unstage', { cwd, filePath }),
+      revertFile: (cwd: string, filePath: string) =>
+        getInvoke()<{ ok: boolean; filePath: string; error?: string }>('git_revert_file', { cwd, filePath }),
     },
     checkpoint: {
       create: (workspaceId: string, rootPath: string) =>
@@ -940,9 +980,36 @@ function createTauriHost(): BatAppAPI {
       accept: (checkpointId: string) =>
         getInvoke()<unknown>('workbench_checkpoint_accept', { checkpointId }),
     },
+    workbenchMetadata: {
+      get: (workspaceId: string, key: string) =>
+        getInvoke()<unknown | null>('workbench_metadata_get', { workspaceId, key }),
+      set: (workspaceId: string, key: string, value: unknown) =>
+        getInvoke()<void>('workbench_metadata_set', { workspaceId, key, value }),
+    },
+    workbenchIndex: {
+      replaceClaudeSessions: (workspaceId: string, sessions: { sessionId: string; sourcePath?: string }[]) =>
+        getInvoke()<void>('workbench_session_index_replace', { workspaceId, sessions }),
+      upsertCheckpoint: (workspaceId: string, checkpointId: string, status: string, manifest: unknown) =>
+        getInvoke()<void>('workbench_checkpoint_index_upsert', { workspaceId, checkpointId, status, manifest }),
+      upsertWorktree: (workspaceId: string, sessionId: string, branchName: string, worktreePath: string, status: string) =>
+        getInvoke()<void>('workbench_worktree_index_upsert', { workspaceId, sessionId, branchName, worktreePath, status }),
+    },
+    diagnostics: {
+      runWorkspace: (cwd: string) => getInvoke()<unknown>('workbench_diagnostics_run', { cwd }),
+    },
     preview: {
+      validateCwd: (workspaceRoot: string, cwd: string) =>
+        getInvoke()<string>('workbench_preview_validate_cwd', { workspaceRoot, cwd }),
       profileDir: (workspaceId: string) =>
         getInvoke()<string>('workbench_preview_profile_dir', { workspaceId }),
+      healthCheck: (url: string) =>
+        getInvoke()<number>('workbench_preview_health_check', { url }),
+      openDevtools: (webviewLabel: string) =>
+        getInvoke()<void>('workbench_preview_open_devtools', { webviewLabel }),
+      clearSiteData: (webviewLabel: string) =>
+        getInvoke()<void>('workbench_preview_clear_site_data', { webviewLabel }),
+      capture: (webviewLabel: string) =>
+        getInvoke()<string>('workbench_preview_capture', { webviewLabel }),
       startBridge: (workspaceId: string, workspaceRoot: string, origin: string) =>
         getInvoke()<{
           sessionId: string
@@ -965,6 +1032,138 @@ function createTauriHost(): BatAppAPI {
       // "not yet implemented". claude_ping is internal-only.
       get(_t, prop) {
         const key = String(prop)
+        // Native Workbench uses only the installed Claude executable, its real
+        // PTY, and read-only local session/configuration files. Keep these
+        // routes before the production cutoff so Rolldown can delete the
+        // inherited SDK/account adapter below.
+        if (key === 'getCliPath') return () => getInvoke()<unknown>('claude_get_cli_path')
+        if (key === 'setWorkbenchCliPath') {
+          return (path?: string) => getInvoke()<unknown>('workbench_claude_binary_set', { path })
+        }
+        if (key === 'probeWorkbenchCli') {
+          return () => getInvoke()<unknown>('workbench_claude_binary_probe')
+        }
+        if (key === 'probeWorkbenchCapabilities') {
+          return () => getInvoke()<unknown>('workbench_claude_capabilities_probe')
+        }
+        if (key === 'prepareCliSession') {
+          return (
+            terminalId: string,
+            workspaceId: string,
+            cwd: string,
+            agentPreset: string,
+            currentSessionId?: string,
+          ) => getInvoke()<unknown>('claude_prepare_cli_session', {
+            terminalId,
+            workspaceId,
+            cwd,
+            agentPreset,
+            currentSessionId,
+          })
+        }
+        if (key === 'listSessions') {
+          return (cwd: string) =>
+            getInvoke()<unknown>('claude_list_sessions', { cwd, agentKind: 'claude' })
+        }
+        if (key === 'readWorkbenchSession') {
+          return (cwd: string, sessionId: string) =>
+            getInvoke()<string>('workbench_claude_session_read', { cwd, sessionId })
+        }
+        if (key === 'stageWorkbenchContext') {
+          return (sessionId: string, payload: string) =>
+            getInvoke()<unknown>('workbench_claude_context_stage', { sessionId, payload })
+        }
+        if (key === 'cleanupWorkbenchContext') {
+          return (sessionId: string) =>
+            getInvoke()<boolean>('workbench_claude_context_cleanup', { sessionId })
+        }
+        if (key === 'inspectWorkbenchConfiguration') {
+          return (cwd: string) => getInvoke()<unknown>('workbench_claude_configuration_inspect', { cwd })
+        }
+        // Production Workbench structured session surface. Keep this complete,
+        // explicit block before the compile-time legacy cutoff: Rolldown can
+        // remove inherited account/provider code without disabling Claude Chat.
+        if (key === 'startSession') {
+          return async (sessionId: string, options: unknown) => getInvoke()<unknown>('claude_start_session', {
+            sessionId,
+            options: options == null ? options : await attachWorkspaceIdentity(sessionId, options as Record<string, unknown>),
+          })
+        }
+        if (key === 'resumeSession') {
+          return async (
+            sessionId: string, sdkSessionId: string, cwd: string, model?: string, apiVersion?: string,
+            useWorktree?: boolean, worktreePath?: string, worktreeBranch?: string, agentPreset?: string,
+            codexSandboxMode?: 'read-only' | 'workspace-write' | 'danger-full-access',
+            codexApprovalPolicy?: 'untrusted' | 'on-request' | 'never', permissionMode?: string,
+            effort?: string, ultracode?: boolean, autoCompactWindow?: number | null,
+            mcpConfigPath?: string,
+          ) => getInvoke()<unknown>('claude_resume_session', {
+            sessionId,
+            sdkSessionId,
+            options: await attachWorkspaceIdentity(sessionId, {
+              cwd, model, apiVersion,
+              ...(useWorktree ? { useWorktree, worktreePath, worktreeBranch } : {}),
+              ...(agentPreset ? { agentPreset } : {}),
+              ...(codexSandboxMode ? { codexSandboxMode } : {}),
+              ...(codexApprovalPolicy ? { codexApprovalPolicy } : {}),
+              ...(permissionMode ? { permissionMode } : {}),
+              ...(effort ? { effort } : {}),
+              ...(ultracode ? { ultracode } : {}),
+              ...(typeof autoCompactWindow === 'number' || autoCompactWindow === null ? { autoCompactWindow } : {}),
+              ...(mcpConfigPath ? { mcpConfigPath } : {}),
+            }),
+          })
+        }
+        if (key === 'sendMessage') {
+          return async (
+            sessionId: string, prompt: string, images?: string[], autoCompactWindow?: number | null,
+            clientMessage?: { id?: string; displayContent?: string; suppressUserEcho?: boolean },
+          ) => {
+            const startedAt = performance.now()
+            tauriDebugLog('[tauri:claude.sendMessage] start', { sessionId, promptLen: prompt.length, images: images?.length ?? 0, autoCompactWindow: autoCompactWindow ?? null })
+            try {
+              const result = await getInvoke()<unknown>('claude_send_message', {
+                sessionId, prompt, images, autoCompactWindow,
+                clientMessageId: clientMessage?.id,
+                displayPrompt: clientMessage?.displayContent,
+                suppressUserEcho: clientMessage?.suppressUserEcho,
+              })
+              tauriDebugLog('[tauri:claude.sendMessage] end', { sessionId, ok: true, elapsedMs: Math.round(performance.now() - startedAt) })
+              return result
+            } catch (err) {
+              tauriDebugLog('[tauri:claude.sendMessage] end', { sessionId, ok: false, elapsedMs: Math.round(performance.now() - startedAt), error: formatUnknownError(err) })
+              throw err
+            }
+          }
+        }
+        if (key === 'stopSession') return (sessionId: string) => getInvoke()<unknown>('claude_stop_session', { sessionId })
+        if (key === 'abortSession') return (sessionId: string) => getInvoke()<unknown>('claude_abort_session', { sessionId })
+        if (key === 'getSessionState') {
+          return async (sessionId: string) => getInvoke()<unknown>('claude_get_session_state', {
+            sessionId,
+            agentPreset: await getAgentPresetForSession(sessionId),
+          })
+        }
+        if (key === 'setPermissionMode') return (sessionId: string, mode: string) => getInvoke()<unknown>('claude_set_permission_mode', { sessionId, mode })
+        if (key === 'setModel') return (sessionId: string, model: string, autoCompactWindow?: number) => getInvoke()<unknown>('claude_set_model', { sessionId, model, autoCompactWindow })
+        if (key === 'setEffort') return (sessionId: string, effort: string) => getInvoke()<unknown>('claude_set_effort', { sessionId, effort })
+        if (key === 'resolvePermission') return (sessionId: string, toolUseId: string, result: unknown) => getInvoke()<unknown>('claude_resolve_permission', { sessionId, toolUseId, result })
+        if (key === 'resolveAskUser') return (sessionId: string, toolUseId: string, answers: unknown) => getInvoke()<unknown>('claude_resolve_ask_user', { sessionId, toolUseId, answers })
+        const workbenchEventListeners: Record<string, string> = {
+          onMessage: 'claude:message', onToolUse: 'claude:tool-use', onToolResult: 'claude:tool-result',
+          onResult: 'claude:result', onTurnEnd: 'claude:turn-end', onError: 'claude:error',
+          onStream: 'claude:stream', onStatus: 'claude:status', onModeChange: 'claude:modeChange',
+          onPermissionRequest: 'claude:permission-request', onAskUser: 'claude:ask-user',
+          onPermissionResolved: 'claude:permission-resolved', onAskUserResolved: 'claude:ask-user-resolved',
+        }
+        if (workbenchEventListeners[key]) {
+          const eventName = workbenchEventListeners[key]
+          return (callback: (sessionId: string, payload: unknown) => void) =>
+            listenAdapter<{ sessionId: string; [k: string]: unknown }>(eventName, payload => {
+              callback(payload.sessionId, resolveClaudeEventSecondArg(key, payload))
+            })
+        }
+        if (!WORKBENCH_LEGACY_CLAUDE_TEST_SURFACES) return permissiveValueFor(`claude.${key}`)
         if (key === 'authStatus') {
           return () => getInvoke()<unknown>('claude_auth_status')
         }
@@ -1117,6 +1316,7 @@ function createTauriHost(): BatAppAPI {
             effort?: string,
             ultracode?: boolean,
             autoCompactWindow?: number | null,
+            mcpConfigPath?: string,
           ) => getInvoke()<unknown>('claude_resume_session', {
             sessionId,
             sdkSessionId,
@@ -1135,6 +1335,7 @@ function createTauriHost(): BatAppAPI {
               // uncapped (context-only preset); undefined = let the sidecar
               // derive it from the model preset id.
               ...(typeof autoCompactWindow === 'number' || autoCompactWindow === null ? { autoCompactWindow } : {}),
+              ...(mcpConfigPath ? { mcpConfigPath } : {}),
             }),
           })
         }
@@ -1236,6 +1437,9 @@ function createTauriHost(): BatAppAPI {
         if (key === 'probeWorkbenchCli') {
           return () => getInvoke()<unknown>('workbench_claude_binary_probe')
         }
+        if (key === 'probeWorkbenchCapabilities') {
+          return () => getInvoke()<unknown>('workbench_claude_capabilities_probe')
+        }
         if (key === 'prepareCliSession') {
           return (
             terminalId: string,
@@ -1252,11 +1456,26 @@ function createTauriHost(): BatAppAPI {
           })
         }
         if (key === 'listSessions') {
-          return (cwd: string, agentKind?: 'claude' | 'codex') =>
-            getInvoke()<unknown>('claude_list_sessions', { cwd, agentKind })
+          return (cwd: string) =>
+            getInvoke()<unknown>('claude_list_sessions', { cwd, agentKind: 'claude' })
+        }
+        if (key === 'readWorkbenchSession') {
+          return (cwd: string, sessionId: string) =>
+            getInvoke()<string>('workbench_claude_session_read', { cwd, sessionId })
+        }
+        if (key === 'stageWorkbenchContext') {
+          return (sessionId: string, payload: string) =>
+            getInvoke()<unknown>('workbench_claude_context_stage', { sessionId, payload })
+        }
+        if (key === 'cleanupWorkbenchContext') {
+          return (sessionId: string) =>
+            getInvoke()<boolean>('workbench_claude_context_cleanup', { sessionId })
         }
         if (key === 'scanSkills') {
           return (cwd: string) => getInvoke()<unknown>('claude_scan_skills', { cwd })
+        }
+        if (key === 'inspectWorkbenchConfiguration') {
+          return (cwd: string) => getInvoke()<unknown>('workbench_claude_configuration_inspect', { cwd })
         }
         if (key === 'cleanupWorktree') {
           return (sessionId: string, deleteBranch: boolean) =>
@@ -1275,14 +1494,6 @@ function createTauriHost(): BatAppAPI {
         if (key === 'setPermissionMode') {
           return (sessionId: string, mode: string) =>
             getInvoke()<unknown>('claude_set_permission_mode', { sessionId, mode })
-        }
-        if (key === 'setCodexSandboxMode') {
-          return (sessionId: string, mode: string) =>
-            getInvoke()<boolean>('claude_set_codex_sandbox_mode', { sessionId, mode })
-        }
-        if (key === 'setCodexApprovalPolicy') {
-          return (sessionId: string, policy: string) =>
-            getInvoke()<boolean>('claude_set_codex_approval_policy', { sessionId, policy })
         }
         if (key === 'setModel') {
           return (sessionId: string, model: string, autoCompactWindow?: number) =>
@@ -1323,8 +1534,6 @@ function createTauriHost(): BatAppAPI {
         const sessionReadCommands: Record<string, string> = {
           getSupportedModels: 'claude_get_supported_models',
           getSupportedEfforts: 'claude_get_supported_efforts',
-          getSupportedCodexSandboxModes: 'claude_get_supported_codex_sandbox_modes',
-          getSupportedCodexApprovalPolicies: 'claude_get_supported_codex_approval_policies',
           getSupportedCommands: 'claude_get_supported_commands',
           getSupportedAgents: 'claude_get_supported_agents',
           getAccountInfo: 'claude_get_account_info',
@@ -1410,7 +1619,7 @@ function createTauriHost(): BatAppAPI {
         return permissiveValueFor(`claude.${key}`)
       },
     }),
-    claudeChannel: {
+    ...(WORKBENCH_LEGACY_CLAUDE_TEST_SURFACES ? { claudeChannel: {
       getCapabilities: () => getInvoke()<unknown>('claude_channel_get_capabilities'),
       startSession: async (sessionId: string, options: unknown) =>
         getInvoke()<unknown>('claude_channel_start_session', {
@@ -1473,7 +1682,7 @@ function createTauriHost(): BatAppAPI {
         listenAdapter<unknown>('claude-cli:thinking', callback),
       onUsage: (callback: (payload: unknown) => void) =>
         listenAdapter<unknown>('claude-cli:usage', callback),
-    },
+    } } : {}),
     remoteFs: {
       // Streams a CLIENT-LOCAL file to the connected remote host's tmp dir
       // (chunked over the remote transport) and resolves with the host-side
@@ -1502,6 +1711,10 @@ function createTauriHost(): BatAppAPI {
           return (sessionId: string) =>
             getInvoke()<unknown>('worktree_status', { sessionId })
         }
+        if (key === 'commit') {
+          return (sessionId: string, message: string) =>
+            getInvoke()<unknown>('worktree_commit', { sessionId, message })
+        }
         if (key === 'merge') {
           return (sessionId: string, strategy: string) =>
             getInvoke()<unknown>('worktree_merge', { sessionId, strategy })
@@ -1515,7 +1728,7 @@ function createTauriHost(): BatAppAPI {
         return permissiveValueFor(`worktree.${key}`)
       },
     }),
-    agent: {
+    ...(WORKBENCH_LEGACY_PROVIDER_SURFACES ? { agent: {
       getSupportedSessionTypes: () => getInvoke()<string[]>('agent_get_supported_session_types'),
       listPresets: () => getInvoke()<Array<string | Record<string, unknown>>>('agent_list_presets'),
       // Host-wide subscription usage snapshot (5h/7d windows), broadcast by
@@ -1536,7 +1749,7 @@ function createTauriHost(): BatAppAPI {
       // the host, which is the machine that actually made the API calls.
       getLatencySamples: (fromMs: number, toMs: number) =>
         getInvoke()<unknown>('agent_latency_samples', { fromMs, toMs }),
-    },
+    } } : {}),
     workerBuffer: {
       // Renderer-side terminal buffer cache. We back this with a Rust
       // Mutex<HashMap<String, String>> rather than the sidecar so it
@@ -1563,7 +1776,7 @@ function createTauriHost(): BatAppAPI {
       stopProcess: (panelId: string, name: string) =>
         getInvoke()<boolean>('worker_procfile_stop', { panelId, name }),
     },
-    remote: {
+    ...(WORKBENCH_LEGACY_PROVIDER_SURFACES ? { remote: {
       // Phase 3 namespace; sidecar stubs return shaped objects so the
       // renderer's polling clientStatus() / serverStatus() doesn't crash
       // when it destructures `.connected` / `.running`.
@@ -1590,7 +1803,7 @@ function createTauriHost(): BatAppAPI {
     },
     tunnel: {
       getConnection: () => getInvoke()<unknown>('tunnel_get_connection'),
-    },
+    } } : {}),
     pty: {
       create: (options: unknown) =>
         getInvoke()<string>('pty_create', { options: options as Record<string, unknown> }),

@@ -1,18 +1,50 @@
 # Claude Workbench
 
-Claude Workbench is a local-first Tauri desktop IDE built around the official, system-installed Claude Code runtime. The current branch contains the tested foundation and defining pilot vertical slice: repository detection, Monaco editing, owned previews, authenticated visual selection, native Claude PTY, exact Git review, and hash-safe per-turn checkpoints.
+Claude Workbench is a local-first Tauri desktop IDE around the official, system-installed Claude Code runtime. It is a real desktop application with bundled renderer assets; normal builds do not depend on a separately running localhost UI server.
 
-Start locally with `pnpm install --frozen-lockfile` and `pnpm run dev`. Workbench is the default main window; append `?legacy=1` only when checking the preserved upstream interface. No paid service or API key is required by Workbench.
+The Windows MVP includes Monaco editing and diffs, safe file operations, project-wide search, TypeScript/ESLint problems, split xterm terminals, Git staging/history/revert, Git-aware per-turn checkpoints and undo, installed-Claude PTY login/permissions/resume, exact context review, SQLite metadata, embedded WebView2 preview, Stagewise-powered multi-element Design Mode, React/Next source mapping, console/network/accessibility evidence, before/after and responsive screenshots, local visual comparison, transcript/subagent observability, and isolated worktrees.
+
+The v1 workbench experience adds app-style Claude Chat with a raw Terminal fallback, pasted-image thumbnails, selected-element screenshot cards, a command-free **Ask Claude to start preview** action, blue visual-picker feedback, progressively disclosed preview tools, trustworthy per-document Auto save, and persistent resizable/hideable panels. See [.readme](.readme) and [the v1 handoff](docs/workbench/V1_UX_HANDOFF.txt) for the issue-by-issue implementation record.
+
+## Windows x64
+
+From PowerShell in the repository:
+
+```powershell
+corepack enable
+pnpm install --frozen-lockfile
+pnpm windows:doctor
+pnpm windows:run
+```
+
+`windows:run` builds and launches `src-tauri\target\debug\ClaudeWorkbench.exe` with the bundled renderer. `pnpm windows:package` produces an unsigned current-user NSIS installer. Claude Code is optional for building the desktop; install it or choose its executable inside Workbench before starting an agent session. See [Windows MVP runbook](docs/workbench/WINDOWS_MVP.md).
+
+For macOS development, use `pnpm install --frozen-lockfile` and `pnpm run dev`. No paid service or API key is required by Workbench.
 
 - [Architecture](docs/workbench/ARCHITECTURE.md)
 - [Security model](docs/workbench/SECURITY.md)
 - [Implementation status and remaining milestones](docs/workbench/IMPLEMENTATION_STATUS.md)
+- [Windows MVP runbook](docs/workbench/WINDOWS_MVP.md)
+- [Windows agent handoff](docs/workbench/WINDOWS_AGENT_HANDOFF.md)
 - [Pinned-upstream workflow](docs/workbench/UPSTREAM.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [Claude Workbench AGPL license notice](WORKBENCH_LICENSE.md)
 
-The repository remains based on Better Agent Terminal commit `9987e777383759c35f655ffaf9773fd599040ffa`. The upstream README is preserved below for provenance and compatibility work.
+## Open-source foundation
+
+- Better Agent Terminal supplies the Tauri 2, React, Rust, PTY, Git, session, and worktree foundation.
+- MIT `agent-devtools` code supplies React fiber/component/source resolution.
+- MIT `claude-devtools` concepts supply version-tolerant Claude transcript, usage, compaction, and subagent observation.
+- Stagewise code is used directly for the visual element context and interaction model under AGPL-3.0, as authorized for this personal-use build. Stagewise's separately licensed Nucleo icons are not included.
+
+Exact upstream commits and license obligations are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The repository remains based on Better Agent Terminal commit `9987e777383759c35f655ffaf9773fd599040ffa`. The upstream README is preserved below in a collapsed provenance section; it describes BAT, not the Claude Workbench product or launch path.
 
 ---
+
+<details>
+<summary>Better Agent Terminal upstream documentation (provenance only)</summary>
 
 # Better Agent Terminal (upstream documentation)
 
@@ -631,3 +663,5 @@ MIT License - see [LICENSE](LICENSE) for details.
 Built with Claude Code
 
 </div>
+
+</details>
